@@ -94,6 +94,47 @@ if "%EXIT_STATUS%"=="0" (
     echo %ERROR% Failed to extract %NAME%. Error Code: %EXIT_STATUS%.
 )
 
+:: Check flag file in extracted archive on disk.
+
+if not exist "%DST%/%ARCH_FLAG%" (
+    set "_EXIT_STATUS=1"
+    echo %ERROR% Extraction failed. "%DST%/%ARCH_FLAG%" not found.
+    goto :EXTRACT_EXIT
+)
+
+:: Rename temporary FSO.
+
+if /i not "%ARCH_LEAD%"=="%FLAG_LEAD%" (
+    move "%DST%/%ARCH_LEAD%" "%DST%/%FLAG_LEAD%"
+    set "EXIT_STATUS=!ERRORLEVEL!"
+    if not "!EXIT_STATUS!"=="0" (
+        echo %ERROR% Failed to rename "%DST%/%ARCH_LEAD%" to "%DST%/%FLAG_LEAD%".
+        goto :EXTRACT_EXIT
+    )
+)
+
+:: Check flag file in extracted archive on disk after rename.
+
+if not exist "%DST%/%FLAG%" (
+    set "_EXIT_STATUS=1"
+    echo %ERROR% Extraction failed. "%DST%/%FLAG%" not found.
+    goto :EXTRACT_EXIT
+)
+
+:: Delete XSTARTED
+
+del /q "%XSTARTED:/=\%" || (
+    set "_EXIT_STATUS=1"
+    echo %ERROR% Extraction failed. Failed to delete flag "%XSTARTED%".
+    goto :EXTRACT_EXIT
+)
+
+if exist "%XSTARTED%" (
+    set "_EXIT_STATUS=1"
+    echo %ERROR% Extraction failed. Failed to delete flag "%XSTARTED%".
+    goto :EXTRACT_EXIT
+)
+
 :EXTRACT_EXIT
 
 echo:
@@ -133,7 +174,6 @@ echo %INFO% CLI arguments:
 echo %INFO%
 echo %INFO% %*
 echo %INFO% ----------------------------------------------------------------------
-echo:
 
 if "%~4"=="" (
     set "_EXIT_STATUS=1"
@@ -156,13 +196,12 @@ if exist "%SRC%/" (
 
 if not exist "%DST%\." (
     set "_EXIT_STATUS=1"
-    echo %ERROR% Ouput directory "%DST%" not found.
+    echo %ERROR% Output directory "%DST%" not found.
     goto :PARSE_ARGS_EXIT
 )
 
 set "VARS_TITLE=Main VARS:"
 call :CHECK_VARS "NAME" "FLAG" "SRC" "DST" "XSTARTED"
-echo:
 set "VARS_TITLE="
 
 :PARSE_ARGS_EXIT
@@ -210,9 +249,12 @@ set "ARCH_TAIL="
 
 if defined ARCH_LEAD (
     set "_EXIT_STATUS=0"
-    echo %INFO% "%PROBE%" found inside "%SRC%".
-    set "ARCH_FLAG=%ARCH_LEAD%"
-    if defined ARCH_TAIL (set set "ARCH_FLAG=%ARCH_LEAD%/%ARCH_TAIL%")
+    if defined ARCH_TAIL (
+        set "ARCH_FLAG=%ARCH_LEAD%/%ARCH_TAIL%"
+    ) else (
+        set "ARCH_FLAG=%ARCH_LEAD%"
+    )
+    echo %INFO% "!ARCH_FLAG!" found inside "%SRC%".
 ) else (
     set "_EXIT_STATUS=1"
     echo %ERROR% "%PROBE%" not found inside "%SRC%".
