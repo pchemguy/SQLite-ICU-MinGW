@@ -94,7 +94,7 @@ if "%EXIT_STATUS%"=="0" (
     echo %ERROR% Failed to extract %NAME%. Error Code: %EXIT_STATUS%.
 )
 
-:: Check flag file in extracted archive on disk.
+:: Check file flag in extracted archive on disk.
 
 if not exist "%DST%/%ARCH_FLAG%" (
     set "_EXIT_STATUS=1"
@@ -113,7 +113,7 @@ if /i not "%ARCH_LEAD%"=="%FLAG_LEAD%" (
     )
 )
 
-:: Check flag file in extracted archive on disk after rename.
+:: Check file flag in extracted archive on disk after rename.
 
 if not exist "%DST%/%FLAG%" (
     set "_EXIT_STATUS=1"
