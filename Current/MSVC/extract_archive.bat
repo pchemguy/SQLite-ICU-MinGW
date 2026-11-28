@@ -65,8 +65,10 @@ if not exist "%TAR%" (
     goto :EXTRACT_EXIT
 )
 
-echo %INFO% ===== Extracting %NAME% archive =====
+echo %INFO% ===== Check %NAME% archive for presence of the probe =====
 echo:
+
+:: Check for and set on disk interruption flag.
 
 if exist "%XSTARTED%" (
     echo %WARN% Found "%XSTARTED%" flag. Prior extraction was interrupted. Overwriting.
@@ -74,9 +76,15 @@ if exist "%XSTARTED%" (
     echo: >"%XSTARTED%"
 )
 
-call :ARCHIVE_PROBE
+:: Test archive for presence of probe.
 
-exit
+call :ARCHIVE_PROBE || (
+    set "EXIT_STATUS=%ERRORLEVEL%"
+    goto :EXTRACT_EXIT
+)
+
+echo %INFO% ===== Extract %NAME% archive =====
+echo:
 
 "%TAR%" -x -f "%SRC%" -C "%DST%"
 set "EXIT_STATUS=%ERRORLEVEL%"
@@ -184,19 +192,34 @@ for /f "usebackq tokens=1,* delims=/" %%P in ('%FLAG%') do (
 set "PROBE=%FLAG_LEAD%*"
 if defined FLAG_TAIL (set "PROBE=%PROBE%/%FLAG_TAIL%")
 
-:: Probe archive for presence of the flag mamber.
+:: Probe archive for presence of the flag member.
 
 set "ARCH_LEAD="
 set "ARCH_TAIL="
-for /f "usebackq tokens=1,* delims=/" %%P in (`"%TAR%" -tf "%SRC%" "%PROBE%" 2^>nul`) do (
-    set "ARCH_LEAD=%%~P"
-    set "ARCH_TAIL=%%~Q"
+
+:: Probe is pattern like zlib*/win32/Makefile.msc
+::                                                       LEAD     + TAIL
+:: Split archive path like zlib-1.4/win32/Makefile.msc = zlib-1.4 + win32/Makefile.msc
+
+"%TAR%" -tf "%SRC%" "%PROBE%" 1>"%XSTARTED%" 2>nul && (
+    for /f "usebackq tokens=1,* delims=/" %%L in ("%XSTARTED%") do (
+        set "ARCH_LEAD=%%~L"
+        set "ARCH_TAIL=%%~M"
+    )
 )
 
-set "VARS_TITLE=Archive probe components"
-call :CHECK_VARS "PROBE" "FLAG_LEAD" "FLAG_TAIL" "ARCH_LEAD" "ARCH_TAIL"
-echo:
-set "VARS_TITLE="
+if defined ARCH_LEAD (
+    set "_EXIT_STATUS=0"
+    echo %INFO% "%PROBE%" found inside "%SRC%".
+) else (
+    set "_EXIT_STATUS=1"
+    echo %ERROR% "%PROBE%" not found inside "%SRC%".
+)
+
+:: set "VARS_TITLE=Archive probe components"
+:: call :CHECK_VARS "PROBE" "FLAG_LEAD" "FLAG_TAIL" "ARCH_LEAD" "ARCH_TAIL"
+:: echo:
+:: set "VARS_TITLE="
 
 if not defined _EXIT_STATUS (set "_EXIT_STATUS=0")
 exit /b %_EXIT_STATUS%
