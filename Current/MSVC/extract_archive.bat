@@ -171,22 +171,30 @@ exit /b %_EXIT_STATUS%
 
 set "_EXIT_STATUS=0"
 
-set "FLAG_LEAD="
-set "FLAG_TAIL="
-
 ::                                           LEAD + TAIL
 :: Split path like zlib/win32/Makefile.msc = zlib + win32/Makefile.msc
 
+set "FLAG_LEAD="
+set "FLAG_TAIL="
 for /f "usebackq tokens=1,* delims=/" %%P in ('%FLAG%') do (
     set "FLAG_LEAD=%%~P"
     set "FLAG_TAIL=%%~Q"
 )
 
-set "PROBE=%FLAG_LEAD%"
+set "PROBE=%FLAG_LEAD%*"
 if defined FLAG_TAIL (set "PROBE=%PROBE%/%FLAG_TAIL%")
 
-set "VARS_TITLE=Disk FLAG components"
-call :CHECK_VARS "PROBE" "FLAG_LEAD" "FLAG_TAIL"
+:: Probe archive for presence of the flag mamber.
+
+set "ARCH_LEAD="
+set "ARCH_TAIL="
+for /f "usebackq tokens=1,* delims=/" %%P in (`"%TAR%" -tf "%SRC%" "%PROBE%" 2^>nul`) do (
+    set "ARCH_LEAD=%%~P"
+    set "ARCH_TAIL=%%~Q"
+)
+
+set "VARS_TITLE=Archive probe components"
+call :CHECK_VARS "PROBE" "FLAG_LEAD" "FLAG_TAIL" "ARCH_LEAD" "ARCH_TAIL"
 echo:
 set "VARS_TITLE="
 
