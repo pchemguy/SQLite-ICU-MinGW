@@ -89,7 +89,7 @@ echo:
 "%TAR%" -x -f "%SRC%" -C "%DST%"
 set "EXIT_STATUS=%ERRORLEVEL%"
 if "%EXIT_STATUS%"=="0" (
-    echo %OKOK% Extracted %NAME%.
+    echo %INFO% Extracted %NAME%.
 ) else (
     echo %ERROR% Failed to extract %NAME%. Error Code: %EXIT_STATUS%.
 )
@@ -211,6 +211,8 @@ set "ARCH_TAIL="
 if defined ARCH_LEAD (
     set "_EXIT_STATUS=0"
     echo %INFO% "%PROBE%" found inside "%SRC%".
+    set "ARCH_FLAG=%ARCH_LEAD%"
+    if defined ARCH_TAIL (set set "ARCH_FLAG=%ARCH_LEAD%/%ARCH_TAIL%")
 ) else (
     set "_EXIT_STATUS=1"
     echo %ERROR% "%PROBE%" not found inside "%SRC%".
