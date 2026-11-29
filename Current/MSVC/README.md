@@ -435,15 +435,28 @@ The export list is not independently validated, and the temporary list is opened
 | Static linking | `out\lib\static\libsqlite3.lib` | SQLite's object code is part of the client. Optional dependencies such as ICU do not become static as a result. |
 | DLL linking | `out\lib\import\sqlite3.lib` | The client needs the matching `sqlite3.dll` and its enabled runtime dependencies. The import library itself is not needed at runtime. |
 
+## Use and test custom SQLite from Conda Python
+
+Conda Python’s standard-library `sqlite3` module normally loads the SQLite shared library shipped in the environment. Replace that library with a compatible custom build, and a fresh Python process will use it through the same `sqlite3` API. Rebuilding Python from source is normally unnecessary.
+
+| Platform | SQLite runtime, relative to the Conda environment root | Usual build toolchain |
+|---|---|---|
+| Windows | `Library\bin\sqlite3.dll` | MSVC (Visual Studio C++ Build Tools) |
+| Linux | `lib/libsqlite3.so.0` (usually a symlink to a versioned file) | GCC |
+
+- **Match the architecture.** The custom SQLite library **must** target the same architecture as the Conda Python interpreter. An x86 Python needs an x86 DLL even on 64-bit Windows.
+- **Match the binary interface.** Use a compatible toolchain and build configuration. The library must export the SQLite C API functions that Python’s `_sqlite3` extension was built to call.
+- **Supply missing shared dependencies.** If the environment or target system does not already provide a library that SQLite links dynamically, copy the matching DLL or `.so` next to the SQLite library. On Linux, make sure the dynamic loader searches that directory for those dependencies; placing the files side by side is not sufficient on its own.
+
 ### Use SQLite from Python in a Windows Conda environment
 
-Activate the Conda environment that supplied ICU for the build. With the default build, copy only `sqlite3.dll`: ZLIB is linked statically, and the matching ICU DLLs are already in `%CONDA_PREFIX%\Library\bin`.
+On Windows, replace the DLL manually; the harness does not install it into Conda. For the default build, activate the Conda environment that supplied ICU and copy only `sqlite3.dll`: ZLIB is linked statically, and the matching ICU DLLs are already in `%CONDA_PREFIX%\Library\bin`.
 
-1. From the harness directory, run `python tool\sqlite3_dll_path.py` to see which DLL Python’s `sqlite3` module loads. Continue only if it reports the `sqlite3.dll` in the active environment’s `Library\bin` and your build matches Python’s architecture (x86 or x64).
-2. Close any processes using that DLL and back up the original. Then replace it:
+1. From the harness directory, run `python tool\sqlite3_dll_path.py` to see which DLL Python’s `sqlite3` module loads. Continue only if it reports `%CONDA_PREFIX%\Library\bin\sqlite3.dll`.
+2. Close processes using that DLL. Rename the original to an unused backup name before copying the build, so the copy cannot overwrite a file hard-linked to Conda’s package cache:
 
    ```cmd
-   copy /y "out\bin\sqlite3.dll" "%CONDA_PREFIX%\Library\bin\sqlite3.dll"
+   ren "%CONDA_PREFIX%\Library\bin\sqlite3.dll" sqlite3.dll.conda && copy "out\bin\sqlite3.dll" "%CONDA_PREFIX%\Library\bin\sqlite3.dll"
    ```
 
 3. Start a fresh Python process to use the replacement. With the default build, this ICUex check prints `abc`:
@@ -451,6 +464,38 @@ Activate the Conda environment that supplied ICU for the build. With the default
    ```cmd
    python -c "import sqlite3; db = sqlite3.connect(':memory:'); print(db.execute('SELECT str_casefold(?)', ('ABC',)).fetchone()[0])"
    ```
+
+### Linux: install a preset with the GCC harness
+
+From the [Linux GCC harness](../GCC/README.md#use-the-build-from-conda-python) directory, run [sqlite_build_conda.sh](../GCC/sqlite_build_conda.sh) with the preset you want. For all three project extensions:
+
+```bash
+./sqlite_build_conda.sh --preset full
+```
+
+The wrapper creates or reuses `./out/conda` (or `$OUT_DIR/conda` if overridden). It builds the selected preset, replaces the real file behind that environment’s `lib/libsqlite3.so.0`, and verifies with its own Python that the built library was loaded. It does not require prior Conda activation or use the caller’s `$CONDA_PREFIX` to choose its target.
+
+With the default output directory, run `./out/conda/bin/python` directly or activate the environment in Bash with `source ./out/conda_activate.sh` after the wrapper succeeds. To update a different existing Conda environment manually, move the real file behind its `lib/libsqlite3.so.0` aside as a backup and install the contents of `./out/lib/libsqlite3.so.0` at that same path. Leave the environment’s symlinks intact.
+
+### Test the SQL surface from Python
+
+Test the functions on a new `sqlite3` connection in the target Python process. The default Windows build and Linux `full` preset register ICUex, PBLOB and RegexpMatches automatically; no `load_extension()` call is needed. Save this check as `test_sqlite_surface.py` and run `python -m pytest -q test_sqlite_surface.py` with pytest installed in that environment:
+
+```python
+import sqlite3
+from contextlib import closing
+
+
+def test_sqlite_surface():
+    with closing(sqlite3.connect(":memory:")) as db:
+        row = db.execute(
+            "SELECT str_casefold(?), typeof(pblob_pack(?)), regexp_matches(?, ?)",
+            ("ABC", "[1,2]", "[0-9]+", "a12b3"),
+        ).fetchone()
+    assert row == ("abc", "blob", '["12","3"]')
+```
+
+A matching `sqlite3.sqlite_version` alone cannot distinguish two builds of the same release. For a smaller preset, test only the extensions you enabled; the [post-build registration queries](#post-build-registration-checks) also work through `db.execute()`.
 
 For further details, refer to [SQLiteExtensionTemplate](https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md)
 
