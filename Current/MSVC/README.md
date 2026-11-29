@@ -53,7 +53,7 @@ Use `0` or `1`. Defaults apply when the variables are unset.
 | `SQLITE_EXTRA` |     `1` | Integrate the stock `ext\misc` modules. Any value other than `0` forces `USE_ZLIB=1`; only `1` runs the extension stage.                                                    |
 | `USE_EXTRAS`   |     `1` | Run the [project extension hooks](#project-extension-hooks) for ICUex, PBLOB and RegexpMatches. Set to `0` to skip all three without changing `SQLITE_EXTRA` or `USE_ZLIB`. |
 
-Stock and project extensions have separate switches but share a registration mechanism. Keep `SQLITE_EXTRA=1` for the shipped project hooks: the stock stage supplies the [dispatcher](#how-extensions-enter-the-amalgamation), even for project extensions that do not use a stock module. RegexpMatches also needs the stock `regexp.c` itself. ICUex needs `USE_ICU=1`; PBLOB stages its own FP16 headers. To omit just one project extension, use its [individual switch](#project-extension-hooks).
+Stock and project extensions have separate switches but share the same [dispatcher](#how-extensions-enter-the-amalgamation). RegexpMatches needs `SQLITE_EXTRA=1` for the stock `regexp.c` implementation. ICUex needs `USE_ICU=1`; PBLOB stages its own FP16 headers. To omit just one project extension, use its [individual switch](#project-extension-hooks).
 
 ### Presets
 
@@ -300,6 +300,16 @@ There are two distinct jobs: put the extension's C code in `sqlite3.c`, and arra
 
 For an example of adapting this workflow to another extension, see [SQLiteExtensionTemplate](https://github.com/pchemguy/SQLiteExtensionTemplate). The [SQLite MSVC Build / Amalgamation Integration field note](https://github.com/pchemguy/Field-Notes/tree/main/notes/11-sqlite-msvc-build) discusses the underlying SQLite build mechanisms.
 
+#### Verify dispatcher integration
+
+If you enabled stock extensions (`SQLITE_EXTRA=1`), project extensions (`USE_EXTRAS=1`), or both, run this query in `out\bin\sqlite3.exe`:
+
+```sql
+SELECT sqlite_compileoption_used('EXTRA_AUTOEXT') AS dispatcher;
+```
+
+Expect `1` in the `dispatcher` column. A `0` means the running SQLite library was compiled without the dispatcher option (`-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit`). To check whether individual extensions registered, use the [post-build registration checks](#post-build-registration-checks).
+
 ## Project extension hooks
 
 Each of the three shipped hooks runs by default when `USE_EXTRAS=1`. Set an individual switch to `0` to skip that extension and its downloads. The enabled extensions are compiled into SQLite; there are no separate extension DLLs to load.
@@ -376,7 +386,7 @@ With `USE_EXTRAS=1` (the default), `:EXTRA_SRC_THIRD` calls each hook with no ar
 1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. Use a harness path without spaces: the `for` loop's wildcard is unquoted.
 2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources; do not rely on the caller's current working directory.
 3. **Extend the build settings.** Append source paths to `EXTRA_SRC` and any compiler definitions to `OPT_XTRA`. Preserve entries from the stock stage and earlier hooks, and leave the updated variables in the caller's environment when the hook returns.
-4. **Arrange registration.** The shipped hooks update the generated dispatcher, but only `:EXTRA_SRC_STOCK` adds `misc_ext_init.c` to `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. Keep `SQLITE_EXTRA=1` to use that dispatcher; with `SQLITE_EXTRA=0` a custom hook must supply its own registration if needed.
+4. **Arrange registration.** The shipped hooks update the generated dispatcher. When `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` adds `misc_ext_init.c` to `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`; otherwise, `:EXTRA_SRC_THIRD` does both after the hooks run.
 
 A nonzero exit code from a hook stops the build before NMake compiles SQLite.
 
