@@ -754,6 +754,11 @@ for %%P in (%~dp0sqlite_ext_*) do (
     call "%%~P" || exit /b !ERRORLEVEL!
 )
 
+if not "%SQLITE_EXTRA%"=="1" (
+    set OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit
+    set EXTRA_SRC=%EXTRA_SRC% ""%TSRC%\misc_ext_init.c""
+)
+
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~
 echo --------------------------------------------------------------------------------
