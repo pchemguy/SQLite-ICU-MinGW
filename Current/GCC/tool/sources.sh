@@ -41,10 +41,24 @@ add_source() {
     macros+=("$2")
 }
 
-# Fetch and register a project extension by repository, source basename, and macro.
+# Queue URL $1 for download to cache path $2 after all hooks have registered.
+register_download() {
+    download_urls+=("$1")
+    download_targets+=("$2")
+}
+
+# Fetch registered inputs in hook order once validation is complete.
+fetch_registered_downloads() {
+    local index
+    for index in "${!download_urls[@]}"; do
+        download "${download_urls[index]}" "${download_targets[index]}"
+    done
+}
+
+# Register a project extension and its download by repository, basename, and macro.
 project_source() {
     local repo=$1 name=$2 macro=$3
     local file="${cache:?}/$repo/src/$name.c"
-    download "https://raw.githubusercontent.com/pchemguy/$repo/refs/heads/main/src/$name.c" "$file"
+    register_download "https://raw.githubusercontent.com/pchemguy/$repo/refs/heads/main/src/$name.c" "$file"
     add_source "$file" "$macro"
 }

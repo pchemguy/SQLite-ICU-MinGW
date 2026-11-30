@@ -11,8 +11,8 @@ urls:
 [sqlite_msbuild.bat](sqlite_msbuild.bat) builds a customized SQLite distribution for x86 or x64 Windows using MSVC and SQLite’s `Makefile.msc`. Smaller [presets](#presets) use the same harness. The default build:
 
 - Builds or reuses ZLIB and stages ICU from the active Conda environment.
-- Compiles 15 stock SQLite `ext/misc` modules and three project extensions into the SQLite amalgamation (`sqlite3.c`): [ICUex](https://github.com/pchemguy/SQLiteICUex), [PBLOB](https://github.com/pchemguy/SQLitePackedBlob), and [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches). The PBLOB hook stages its FP16 headers.
-- Registers the extensions’ SQL functions and collations through a generated dispatcher when each connection opens. Applications do not need to load separate extension DLLs.
+- Compiles 15 stock SQLite `ext/misc` modules and the enabled project extensions into the SQLite amalgamation (`sqlite3.c`). The shipped hooks integrate [ICUex](https://github.com/pchemguy/SQLiteICUex), [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema), [PBLOB](https://github.com/pchemguy/SQLitePackedBlob), and [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches). The PBLOB hook stages its FP16 headers.
+- Registers the extensions’ SQL functions, collations, and virtual tables through a generated dispatcher when each connection opens. Applications do not need to load separate extension DLLs.
 - Packages the shell, runtime DLLs, SQLite headers, static library, and import library for `sqlite3.dll` under `out\`.
 
 **One base directory is for one build.** Use a separate copy of the harness and its tools for each target architecture, build configuration or dependency installation. Output paths are relative to `sqlite_msbuild.bat`, not the caller's current directory. Opening another developer prompt in a different directory does not isolate an x86 build from an x64 build.
@@ -38,6 +38,7 @@ The build harness includes
 - `download_file.bat`: cURL download helper.
 - `extract_archive.bat`: tar archive extraction helper.
 - `sqlite_ext_icuex.bat`:  [ICUex](https://github.com/pchemguy/SQLiteICUex) extension activation.
+- [sqlite_ext_infoschema.bat](sqlite_ext_infoschema.bat) stages and registers the InfoSchema virtual tables.
 - `sqlite_ext_pblob.bat`: [PBlob](https://github.com/pchemguy/SQLitePackedBlob) extension activation.
 - `sqlite_ext_regexpmatches.bat`: [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) extension activation.
 - `tool/`: additional helper scripts.
@@ -51,7 +52,7 @@ Use `0` or `1`. Defaults apply when the variables are unset.
 | `USE_ICU`      |     `1` | Stage Conda ICU, set the ICU include/library paths, add `SQLITE_ENABLE_ICU_COLLATIONS` and collect ICU runtime DLLs.                                                        |
 | `USE_ZLIB`     |     `1` | Obtain and build ZLIB, or reuse it from this build; collect `zlib1.dll`.                                                                                                    |
 | `SQLITE_EXTRA` |     `1` | Integrate the stock `ext\misc` modules. Any value other than `0` forces `USE_ZLIB=1`; only `1` runs the extension stage.                                                    |
-| `USE_EXTRAS`   |     `1` | Run the [project extension hooks](#project-extension-hooks) for ICUex, PBLOB and RegexpMatches. Set to `0` to skip all three without changing `SQLITE_EXTRA` or `USE_ZLIB`. |
+| `USE_EXTRAS`   |     `1` | Run the [project extension hooks](#project-extension-hooks) beside the driver. Setting it to `0` skips the hooks and their downloads without changing `SQLITE_EXTRA` or `USE_ZLIB`. |
 
 Stock and project extensions have separate switches but share the same [dispatcher](#how-extensions-enter-the-amalgamation). RegexpMatches needs `SQLITE_EXTRA=1` for the stock `regexp.c` implementation. ICUex needs `USE_ICU=1`; PBLOB stages its own FP16 headers. To omit just one project extension, use its [individual switch](#project-extension-hooks).
 
@@ -64,12 +65,26 @@ Run one launcher from its own build base:
 | [sqlite_msbuild_bare.bat](sqlite_msbuild_bare.bat)                             | No        | No   | No               | None               |
 | [sqlite_msbuild_bare_icu.bat](sqlite_msbuild_bare_icu.bat)                     | Yes       | No   | No               | None               |
 | [sqlite_msbuild_bare_icu_ext.bat](sqlite_msbuild_bare_icu_ext.bat)             | Yes       | Yes  | Yes              | None               |
-| [sqlite_msbuild_bare_icu_ext_extra.bat](sqlite_msbuild_bare_icu_ext_extra.bat) | Yes       | Yes  | Yes              | All three          |
+| [sqlite_msbuild_bare_icu_ext_extra.bat](sqlite_msbuild_bare_icu_ext_extra.bat) | Yes       | Yes  | Yes              | Enabled hooks      |
 
 The launchers set their switches and call `sqlite_msbuild.bat` without forwarding arguments. Invoke the main script directly for a custom selection or NMake target. For example, to build the default configuration except for PBLOB and its FP16 headers, start in a fresh base and run:
 
 ```cmd
 set "SQLITE_ENABLE_PBLOB=0"
+sqlite_msbuild.bat
+```
+
+To build InfoSchema alone with the shipped hooks, run these commands from a separate build base.
+
+```cmd
+set "USE_ICU=0"
+set "USE_ZLIB=0"
+set "SQLITE_EXTRA=0"
+set "USE_EXTRAS=1"
+set "SQLITE_ENABLE_ICUEX=0"
+set "SQLITE_ENABLE_PBLOB=0"
+set "SQLITE_ENABLE_REGEXPMATCHES=0"
+set "SQLITE_ENABLE_INFOSCHEMA=1"
 sqlite_msbuild.bat
 ```
 
@@ -150,7 +165,7 @@ The main script's directory is `PROJDIR`. It searches `tool\`, `tools\` and `ext
 |---|---|---|
 | SQLite | Fetch `https://sqlite.org/src/zip/sqlite.zip` (a source snapshot, not a pinned release). | `out\cache\sqlite.zip` |
 | ZLIB | Follow `https://github.com/madler/zlib/releases/latest` and record the effective URL in `out\cache\zlib-release-url.txt`. Check cURL's status and require this repository's `/releases/tag/v<version>` with a dotted numeric version before requesting `/releases/download/v<version>/zlib-<version>.tar.gz`. | `out\cache\zlib.tar.gz` |
-| Project extension sources | Each enabled hook downloads its single C file from its project's `main` branch. | `out\cache\SQLiteICUex\src\icuex.c`, `out\cache\SQLitePackedBlob\src\pblob.c`, `out\cache\SQLiteRegexpMatches\src\regexpmatches.c` |
+| Project extension sources | Each enabled hook downloads its single C file from its project's `main` branch. | `out\cache\SQLiteICUex\src\icuex.c`, `out\cache\SQLiteInfoSchema\src\infoschema.c`, `out\cache\SQLitePackedBlob\src\pblob.c`, `out\cache\SQLiteRegexpMatches\src\regexpmatches.c` |
 | FP16 (PBLOB only) | Fetch the [FP16](https://github.com/Maratyszcza/FP16) `master` archive. | `out\cache\fp16_master.zip` |
 
 If the target file exists, the download stage returns success without inspecting its contents or contacting the server. For ZLIB this also skips the latest-release lookup. There is no automatic refresh, checksum verification, ETag check or version comparison. See [Reproducing a build](#reproducing-a-build) for what to retain.
@@ -312,11 +327,12 @@ Expect `1` in the `dispatcher` column. A `0` means the running SQLite library wa
 
 ## Project extension hooks
 
-Each of the three shipped hooks runs by default when `USE_EXTRAS=1`. Set an individual switch to `0` to skip that extension and its downloads. The enabled extensions are compiled into SQLite; there are no separate extension DLLs to load.
+When `USE_EXTRAS=1`, the driver discovers and calls each project hook beside it. Each shipped hook enables its extension by default. Set an individual switch to `0` before calling `sqlite_msbuild.bat` to skip that extension and its downloads. The enabled extensions are compiled into SQLite.
 
 | Extension | Switch | SQL interface | Build dependency |
 |---|---|---|---|
 | [ICUex](sqlite_ext_icuex.bat) | `SQLITE_ENABLE_ICUEX` | `UTF_CI` and `UTF_CI_AI` collations; `str_casefold()` and `str_normalize()`. | `USE_ICU=1` supplies the Conda ICU headers and libraries. |
+| [InfoSchema](sqlite_ext_infoschema.bat) | `SQLITE_ENABLE_INFOSCHEMA` | Read-only metadata tables such as `funcs`, `tables` and `stats`. [Shortcut queries](https://github.com/pchemguy/SQLiteInfoSchema#build-and-query) | Uses SQLite's own virtual-table and metadata interfaces. |
 | [PBLOB](sqlite_ext_pblob.bat) | `SQLITE_ENABLE_PBLOB` | `pblob_pack()` and `pblob_unpack()` convert between one-dimensional numeric JSON arrays and binary16 or binary32 floating-point BLOBs. | Uses SQLite's internal JSON routines. The hook copies [FP16 headers](#fp16-headers-for-pblob) from `out\sqlite\compat\FP16-master\include` into `out\build\tsrc`; no FP16 library is built. |
 | [RegexpMatches](sqlite_ext_regexpmatches.bat) | `SQLITE_ENABLE_REGEXPMATCHES` | `regexp_matches()` and `regexpi_matches()` return successive matches as a JSON array. | `SQLITE_EXTRA=1` supplies stock `regexp.c`, which must precede this extension in the amalgamation. The extension also uses SQLite's JSON internals. |
 
@@ -326,15 +342,24 @@ The [PBLOB hook](sqlite_ext_pblob.bat) uses `out\cache\fp16_master.zip`. It extr
 
 ### Post-build registration checks
 
-To check that all three registered in the packaged shell, run this after a full build:
+After a full build, this query exercises the shipped project extensions on one shell connection.
 
 ```cmd
-out\bin\sqlite3.exe :memory: "SELECT str_casefold('ABC'), typeof(pblob_pack('[1,2]')), regexp_matches('[0-9]+','a12b3');"
+out\bin\sqlite3.exe :memory: "SELECT str_casefold('ABC'), typeof(pblob_pack('[1,2]')), regexp_matches('[0-9]+','a12b3'), EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1);"
 ```
 
-Expected output: `abc|blob|["12","3"]`.
+The expected row is `abc|blob|["12","3"]|1`.
 
 From the build base, start the packaged shell with `out\bin\sqlite3.exe :memory:`. Run the query for each extension you enabled and compare its rows with the expected results below.
+
+**InfoSchema**
+
+```sql
+SELECT name FROM pragma_module_list WHERE name='funcs';
+SELECT name, narg FROM funcs WHERE builtin=1 AND name='abs' AND narg=1;
+```
+
+The first query returns `funcs`. The second reads the function registry through that virtual table and returns `abs|1`. With InfoSchema disabled, the first query returns no rows.
 
 **PBLOB**
 
@@ -467,7 +492,7 @@ On Windows, replace the DLL manually; the harness does not install it into Conda
 
 ### Linux: install a preset with the GCC harness
 
-From the [Linux GCC harness](../GCC/README.md#use-the-build-from-conda-python) directory, run [sqlite_build_conda.sh](../GCC/sqlite_build_conda.sh) with the preset you want. For all three project extensions:
+From the [Linux GCC harness](../GCC/README.md#use-the-build-from-conda-python) directory, run [sqlite_build_conda.sh](../GCC/sqlite_build_conda.sh) with the preset you want. Use `full` for the shipped project extensions.
 
 ```bash
 ./sqlite_build_conda.sh --preset full
@@ -479,7 +504,7 @@ With the default output directory, run `./out/conda/bin/python` directly or acti
 
 ### Test the SQL surface from Python
 
-Test the functions on a new `sqlite3` connection in the target Python process. The default Windows build and Linux `full` preset register ICUex, PBLOB and RegexpMatches automatically; no `load_extension()` call is needed. Save this check as `test_sqlite_surface.py` and run `python -m pytest -q test_sqlite_surface.py` with pytest installed in that environment:
+Test the SQL interfaces on a new `sqlite3` connection in the target Python process. The default Windows build and Linux `full` preset make the enabled project extensions available without calling `load_extension()`. Save this check as `test_sqlite_surface.py` and run `python -m pytest -q test_sqlite_surface.py` with pytest installed in that environment.
 
 ```python
 import sqlite3
@@ -489,10 +514,11 @@ from contextlib import closing
 def test_sqlite_surface():
     with closing(sqlite3.connect(":memory:")) as db:
         row = db.execute(
-            "SELECT str_casefold(?), typeof(pblob_pack(?)), regexp_matches(?, ?)",
+            "SELECT str_casefold(?), typeof(pblob_pack(?)), regexp_matches(?, ?), "
+            "EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1)",
             ("ABC", "[1,2]", "[0-9]+", "a12b3"),
         ).fetchone()
-    assert row == ("abc", "blob", '["12","3"]')
+    assert row == ("abc", "blob", '["12","3"]', 1)
 ```
 
 A matching `sqlite3.sqlite_version` alone cannot distinguish two builds of the same release. For a smaller preset, test only the extensions you enabled; the [post-build registration queries](#post-build-registration-checks) also work through `db.execute()`.

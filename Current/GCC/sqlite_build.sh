@@ -17,6 +17,7 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
+declare -a download_urls=() download_targets=()
 declare -a header_archives=() prepare_steps=() smoke_tests=()
 
 # Run the requested action and publish the SQLite package after verification.
@@ -45,12 +46,14 @@ main() {
     open_build_root build
     resolve_build_settings
     load_build_helpers
-    ensure_dependencies
     create_workspace
+    collect_extensions
+    ensure_dependencies
     prepare_sqlite_source
+    fetch_registered_downloads
 
     set_build_options
-    collect_extensions
+    finalize_extension_list
     report_build_settings
     write_build_inputs
     configure_sqlite_if_needed
@@ -131,23 +134,16 @@ clean_output_root() {
 # Apply preset defaults to unset feature switches and resolve the toolchain.
 resolve_build_settings() {
     : "${USE_ICU=$preset_icu}" "${SQLITE_EXTRA=$preset_stock}" "${USE_EXTRAS=$preset_extras}"
-    : "${SQLITE_ENABLE_ICUEX=$USE_ICU}" "${SQLITE_ENABLE_PBLOB=1}" "${SQLITE_ENABLE_REGEXPMATCHES=$SQLITE_EXTRA}"
-    validate_features
+    validate_switches USE_ICU SQLITE_EXTRA USE_EXTRAS
     set_toolchain_defaults
 }
 
-# Check Boolean feature switches and the prerequisites of each enabled hook.
-validate_features() {
+# Require each named build or hook switch to be a literal 0 or 1.
+validate_switches() {
     local flag
-    for flag in USE_ICU SQLITE_EXTRA USE_EXTRAS SQLITE_ENABLE_ICUEX SQLITE_ENABLE_PBLOB SQLITE_ENABLE_REGEXPMATCHES; do
+    for flag in "$@"; do
         [[ ${!flag} =~ ^[01]$ ]] || die "$flag must be 0 or 1."
     done
-    if (( USE_EXTRAS && SQLITE_ENABLE_ICUEX && !USE_ICU )); then
-        die 'ICUex requires USE_ICU=1.'
-    fi
-    if (( USE_EXTRAS && SQLITE_ENABLE_REGEXPMATCHES && !SQLITE_EXTRA )); then
-        die 'RegexpMatches requires SQLITE_EXTRA=1 (stock regexp.c).'
-    fi
 }
 
 # Select the compiler, optimization flags, and positive Make parallelism.
@@ -165,7 +161,7 @@ load_build_helpers() {
     source "$base/tool/sources.sh"
 }
 
-# Create the per-run staging directory, install cleanup traps, and open the cache.
+# Create the per-run staging directory and install cleanup traps.
 create_workspace() {
     work=$(mktemp -d "$out/.work.XXXXXXXX")
     trap 'cleanup_workspace "$?"' EXIT
@@ -174,7 +170,6 @@ create_workspace() {
     trap 'exit 143' TERM
     inputs=$work/build-inputs.txt
     stage=$work/prefix
-    mkdir -p -- "$cache"
 }
 
 # Remove temporary files on exit and preserve a failed build or signal status.
@@ -277,11 +272,10 @@ add_zlib_flags() {
     export CPPFLAGS LDFLAGS
 }
 
-# Register stock sources first, then project hooks, and finalize the Make inputs.
+# Register stock sources first, then let project hooks validate and register their inputs.
 collect_extensions() {
     if (( SQLITE_EXTRA )); then register_stock_extensions; fi
     if (( USE_EXTRAS )); then load_project_hooks; fi
-    finalize_extension_list
 }
 
 # Register the 15 stock sources and their build macros in amalgamation order.
