@@ -115,6 +115,7 @@ fi
 @pytest.mark.parametrize(("arguments", "settings", "reason"), [
     (["--preset", "unknown"], {}, "Unknown preset"),
     (["--preset", "full"], {"USE_ICU": "maybe"}, "must be 0 or 1"),
+    ([], {"SQLITE_ENABLE_PBLOB": "yes"}, "SQLITE_ENABLE_PBLOB must be 0 or 1"),
     ([], {"USE_ICU": "0", "SQLITE_ENABLE_ICUEX": "1"}, "ICUex requires"),
     ([], {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "1"}, "RegexpMatches requires"),
 ])

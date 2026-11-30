@@ -16,11 +16,13 @@ declare_pblob_result_subtype() {
     sed -i -E 's/("pblob_unpack",[[:space:]]*1,[[:space:]]*flags)([[:space:]]*,)/\1 | SQLITE_RESULT_SUBTYPE\2/' "$tsrc/pblob.c"
 }
 
+: "${SQLITE_ENABLE_PBLOB=1}"
+validate_switches SQLITE_ENABLE_PBLOB
 if (( SQLITE_ENABLE_PBLOB )); then
     project_source SQLitePackedBlob pblob PBLOB
     # The deferred preparation callback also uses this archive path.
     fp16="${cache:?}/fp16_master.zip"
-    download https://github.com/Maratyszcza/FP16/archive/refs/heads/master.zip "$fp16"
+    register_download https://github.com/Maratyszcza/FP16/archive/refs/heads/master.zip "$fp16"
     header_archives+=("$fp16")
     prepare_steps+=(prepare_pblob)
     smoke_tests+=("SELECT json_array(pblob_unpack(pblob_pack('[1,2]'))) = '[[1.0,2.0]]'")

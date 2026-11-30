@@ -125,6 +125,38 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
         verify_cached_rebuild(build_root, tmp_path, env)
 
 
+def test_drop_in_hook(build_root, tmp_path):
+    """Adding or removing a hook is sufficient to change a full build."""
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    driver = harness / HARNESS.name
+    shutil.copy2(HARNESS, driver)
+    shutil.copytree(HARNESS.parent / "tool", harness / "tool")
+    (harness / "dropin.c").write_text("""
+static void dropinProbe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
+    sqlite3_result_int(ctx, 42);
+}
+int sqlite3DropinInit(sqlite3 *db){
+    return sqlite3_create_function(db, "dropin_probe", 0, SQLITE_UTF8, 0, dropinProbe, 0, 0);
+}
+""")
+    hook = harness / "sqlite_ext_dropin.sh"
+    hook.write_text('add_source "$base/dropin.c" DROPIN\n')
+    env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
+    # A switch owned by an absent hook must have no effect on the driver.
+    env.update(OUT_DIR=str(build_root), SQLITE_ENABLE_ICUEX="unused")
+    cli = [build_root / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
+    present = "SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name='dropin_probe')"
+
+    subprocess.run([driver, "--preset", "full"], env=env, check=True)
+    assert sql(cli, "SELECT dropin_probe()") == "42"
+    subprocess.run([driver, "--preset", "full"], env=dict(env, USE_EXTRAS="0"), check=True)
+    assert sql(cli, present) == "0"
+    hook.unlink()
+    subprocess.run([driver, "--preset", "full"], env=env, check=True)
+    assert sql(cli, present) == "0"
+
+
 def verify_cached_rebuild(root, tmp_path, env):
     """Exercise a warm offline build and a failure before publication."""
     commands = tmp_path / "commands"
