@@ -2,7 +2,7 @@
 
 `./sqlite_build.sh` builds the SQLite CLI and shared and static libraries on Linux. `./sqlite_build_conda.sh` installs the selected build into a local Conda Python environment. The `./sqlite_ext_*.sh` hooks register project extensions, `./tool/` contains build helpers and the Conda bootstrap, and `./tests/` verifies the builds.
 
-The default build includes upstream ICU support, 15 stock SQLite modules, and the ICUex, PBLOB and RegexpMatches project extensions. Applications get the selected extensions on each new SQLite connection.
+The default build includes upstream ICU support, 15 stock SQLite modules, and the ICUex, InfoSchema, PBLOB and RegexpMatches project extensions. Applications get the selected extensions on each new SQLite connection.
 
 ## Build
 
@@ -10,14 +10,14 @@ The build requires Bash, GCC, GNU Make, binutils, `flock` and standard GNU utili
 
 ```bash
 ./sqlite_build.sh
-./out/bin/sqlite3 :memory: "SELECT str_casefold('ABC'), typeof(pblob_pack('[1,2]')), regexp_matches('[0-9]+','a12b3');"
+./out/bin/sqlite3 :memory: "SELECT str_casefold('ABC'), typeof(pblob_pack('[1,2]')), regexp_matches('[0-9]+','a12b3'), EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1);"
 ```
 
-The full build returns `abc|blob|["12","3"]`. The script resolves its paths from its own directory and can be invoked from another working directory.
+The full build returns `abc|blob|["12","3"]|1`. The last column checks the current connection's function registry through InfoSchema's `funcs` virtual table. The script resolves its paths from its own directory and can be invoked from another working directory.
 
 ### Use the build from Conda Python
 
-Run the wrapper with the SQLite preset you want. The default is `full`, which includes ICUex, PBLOB and RegexpMatches. The bundled Conda bootstrap supports glibc-based x86-64 and AArch64 Linux. Choose a writable output path without whitespace. [Presets and switches](#presets-and-switches)
+Run the wrapper with the SQLite preset you want. The default is `full`, which enables the project hooks. The bundled Conda bootstrap supports glibc-based x86-64 and AArch64 Linux. Choose a writable output path without whitespace. [Presets and switches](#presets-and-switches)
 
 ```bash
 ./sqlite_build_conda.sh --preset full
@@ -31,7 +31,7 @@ The wrapper starts `./out/conda/bin/python` in isolated mode, opens a SQLite con
 
 #### Run Python and check the extensions
 
-For scripts and tests, invoke the environment's Python directly. This query exercises all three project extensions on one connection after a `full` build.
+For scripts and tests, invoke the environment's Python directly. This query exercises the shipped project extensions on one connection after a `full` build.
 
 ```bash
 ./out/conda/bin/python -I - <<'PY'
@@ -41,13 +41,14 @@ with sqlite3.connect(":memory:") as db:
     row = db.execute("""
         SELECT str_casefold('ABC'),
                typeof(pblob_pack('[1,2]')),
-               regexp_matches('[0-9]+', 'a12b3')
+               regexp_matches('[0-9]+', 'a12b3'),
+               EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1)
     """).fetchone()
     print(row)
 PY
 ```
 
-The expected result is `('abc', 'blob', '["12","3"]')`.
+The expected result is `('abc', 'blob', '["12","3"]', 1)`.
 
 For interactive work, source the generated launcher in each new Bash shell. This prints the active interpreter and its SQLite version.
 
@@ -75,7 +76,7 @@ OUT_DIR=./out-bare ./sqlite_build_conda.sh --preset bare
 | `bare` | Off | Off | Off | None |
 | `bare-icu` | On | Off | Off | ICU |
 | `bare-icu-ext` | On | All 15 | Off | ICU, zlib |
-| `full` (default) | On | All 15 | ICUex, PBLOB, RegexpMatches | ICU, zlib |
+| `full` (default) | On | All 15 | All enabled project hooks | ICU, zlib |
 
 `./sqlite_build.sh --check-preset NAME` checks a preset name without starting a build. Environment switches accept `0` or `1` and override the preset.
 
@@ -85,16 +86,25 @@ OUT_DIR=./out-bare ./sqlite_build_conda.sh --preset bare
 | `SQLITE_EXTRA` | Build the 15 stock modules. The compression and SQL archive modules require zlib. |
 | `USE_EXTRAS` | Enable the project hooks. Setting this to `0` skips all project downloads. |
 | `SQLITE_ENABLE_ICUEX` | Select ICUex. Defaults to `USE_ICU` and requires ICU. |
+| `SQLITE_ENABLE_INFOSCHEMA` | Select InfoSchema. Defaults to `1` when project hooks run. Its virtual tables use SQLite's own metadata interfaces. |
 | `SQLITE_ENABLE_PBLOB` | Select PBLOB. Defaults to `1` when project hooks run and fetches the FP16 headers. |
 | `SQLITE_ENABLE_REGEXPMATCHES` | Select RegexpMatches. Defaults to `SQLITE_EXTRA` and requires the stock regular expression module. |
 
 ```bash
 OUT_DIR=./out-bare ./sqlite_build.sh --preset bare
 SQLITE_ENABLE_PBLOB=0 ./sqlite_build.sh --preset full
+SQLITE_ENABLE_INFOSCHEMA=0 ./sqlite_build.sh --preset full
 SQLITE_EXTRA=0 ./sqlite_build.sh --preset full
 ```
 
-The last command builds ICUex and PBLOB without the stock set. SQLite JSON is required by PBLOB and RegexpMatches. `CC` selects the compiler executable (default `gcc`), `CFLAGS` defaults to `-O2`, and `JOBS` sets GNU Make parallelism. `CPPFLAGS` and `LDFLAGS` are passed through to configure. SQLite's configure requires a space-free source and build path. Set `OUT_DIR` to a space-free location when the harness is in a directory with spaces.
+The last command builds ICUex, InfoSchema and PBLOB without the stock set. For InfoSchema alone, start from `bare`, enable project hooks and turn off PBLOB. ICUex and RegexpMatches follow the ICU and stock settings.
+
+```bash
+OUT_DIR=./out-infoschema USE_EXTRAS=1 SQLITE_ENABLE_PBLOB=0 ./sqlite_build.sh --preset bare
+./out-infoschema/bin/sqlite3 :memory: "SELECT name, narg FROM funcs WHERE builtin=1 AND name='abs';"
+```
+
+SQLite JSON is required by PBLOB and RegexpMatches. `CC` selects the compiler executable (default `gcc`), `CFLAGS` defaults to `-O2`, and `JOBS` sets GNU Make parallelism. `CPPFLAGS` and `LDFLAGS` are passed through to configure. SQLite's configure requires a space-free source and build path. Set `OUT_DIR` to a space-free location when the harness is in a directory with spaces.
 
 ### System dependencies
 
@@ -136,7 +146,7 @@ For a shared-library consumer, set `PKG_CONFIG_PATH=./out/lib/pkgconfig` and sel
 
 Start at `main()` to follow the build in execution order. `collect_extensions()` selects the sources, `prepare_target_sources()` stages them for the amalgamation, and `publish_package()` switches the verified prefix into place. [Build driver](./sqlite_build.sh)
 
-The first build caches SQLite's canonical source archive at `./out/cache/sqlite.zip`, fetches the selected project extension sources, and downloads the FP16 headers when PBLOB is enabled. Downloads follow redirects, retry, and enter the cache only after a complete HTTP 200 response with a non-HTML body. Extraction checks the expected source files before publishing the source tree. Later builds reuse the cached inputs. To refresh an upstream source, move its cached file aside and rebuild. [Source helpers](./tool/sources.sh)
+The first build caches SQLite's canonical source archive at `./out/cache/sqlite.zip`, fetches the selected project extension sources, and downloads the FP16 headers when PBLOB is enabled. The InfoSchema hook caches its single source at `./out/cache/SQLiteInfoSchema/src/infoschema.c`. Downloads follow redirects, retry, and enter the cache only after a complete HTTP 200 response with a non-HTML body. Extraction checks the expected source files before publishing the source tree. Later builds reuse the cached inputs. To refresh an upstream source, move its cached file aside and rebuild. [Source helpers](./tool/sources.sh)
 
 After `make .target_source`, the two Tcl helpers patch extension initializers, generate `./out/build/tsrc/misc_ext_init.c` and bundle local headers. The ordered `EXTRA_SRC` list puts the stock regex engine before RegexpMatches, which uses its private definitions. Both PBLOB and RegexpMatches also use SQLite's private JSON code. The PBLOB hook declares `SQLITE_RESULT_SUBTYPE` on the staged `pblob_unpack` registration so the strict upstream CLI can return nested JSON. The cached upstream source stays available for subsequent builds.
 
@@ -154,7 +164,7 @@ Run the cache and dependency tests and the native build matrix with Python, pyte
 python3 -m pytest -v ./tests
 ```
 
-The native tests build all four presets, disable each custom extension in turn, and build a project-only selection. They relocate each prefix and run the packaged CLI and separately linked shared and static C clients. They check all stock modules, both ICUex collations, the project functions' arities and flags, and representative SQL results. The full preset also exercises an offline rebuild and confirms that a failed archive copy preserves the published package. To retain the last configuration and its source cache between test runs, pass `--build-root ./out-tests`.
+The native tests build the presets, disable each project extension in turn, and exercise both a project-only selection and InfoSchema alone. They relocate each prefix and run the packaged CLI and separately linked shared and static C clients. They check all stock modules, both ICUex collations, project function arities and flags, InfoSchema module registration, and representative SQL results. A separate test adds a local hook to a copy of the driver, disables project hooks, then removes the hook and rebuilds. The full preset also exercises an offline rebuild and confirms that a failed archive copy preserves the published package. To retain the last configuration and its source cache between test runs, pass `--build-root ./out-tests`.
 
 | Stock source(s) | Availability checked on a fresh library connection |
 |---|---|
@@ -165,6 +175,7 @@ The native tests build all four presets, disable each custom extension in turn, 
 | Project extension | SQL surface checked |
 |---|---|
 | ICUex | Collations `UTF_CI`, `UTF_CI_AI`, `str_casefold(text)`, `str_normalize(text, kind)` |
+| [InfoSchema](./sqlite_ext_infoschema.sh) | Read-only metadata tables such as `funcs`, `tables` and `stats`. [Shortcut queries](https://github.com/pchemguy/SQLiteInfoSchema#build-and-query) |
 | PBLOB | `pblob_pack(json)`, `pblob_pack(json, format)`, `pblob_unpack(blob)` |
 | RegexpMatches | `regexp_matches(pattern, text)`, `regexpi_matches(pattern, text)` |
 

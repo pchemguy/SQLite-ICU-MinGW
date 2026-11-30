@@ -10,7 +10,7 @@ import pytest
 HARNESS = Path(__file__).resolve().parents[1] / "sqlite_build.sh"
 CLIENT = Path(__file__).with_name("client.c")
 SWITCHES = ("USE_ICU", "SQLITE_EXTRA", "USE_EXTRAS", "SQLITE_ENABLE_ICUEX",
-            "SQLITE_ENABLE_PBLOB", "SQLITE_ENABLE_REGEXPMATCHES")
+            "SQLITE_ENABLE_PBLOB", "SQLITE_ENABLE_REGEXPMATCHES", "SQLITE_ENABLE_INFOSCHEMA")
 
 # Each stock source has a distinctive registration on a library connection.
 # regexpi distinguishes ext/misc/regexp.c from upstream ICU's regexp().
@@ -20,12 +20,12 @@ STOCK = {
     "module": {"csv", "fuzzer", "prefixes", "generate_series"},
     "collation": {"uint"},
 }
-PROJECT = {
+PROJECT_FUNCTIONS = {
     "icuex": {("str_casefold", 1), ("str_normalize", 2)},
     "pblob": {("pblob_pack", 1), ("pblob_pack", 2), ("pblob_unpack", 1)},
     "regexpmatches": {("regexp_matches", 2), ("regexpi_matches", 2)},
 }
-ALL_PROJECT = frozenset(PROJECT)
+ALL_PROJECT = frozenset(PROJECT_FUNCTIONS) | {"infoschema"}
 
 
 def output(args, env=None):
@@ -72,8 +72,13 @@ def check_connection(command, icu, stock, project, shell=False):
         assert sql(command, "SELECT hex(lower('I','tr_TR'))") == "C4B1"
     assert {"UTF_CI", "UTF_CI_AI"} & collations == ({"UTF_CI", "UTF_CI_AI"} if "icuex" in project else set())
 
-    wanted = set().union(*(PROJECT[name] for name in project))
-    names = {name for pairs in PROJECT.values() for name, _ in pairs}
+    infoschema_modules = {"funcs", "tables", "stats"}
+    assert infoschema_modules & modules == (infoschema_modules if "infoschema" in project else set())
+    if "infoschema" in project:
+        assert sql(command, "SELECT EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1)") == "1"
+
+    wanted = set().union(*(pairs for key, pairs in PROJECT_FUNCTIONS.items() if key in project))
+    names = {name for pairs in PROJECT_FUNCTIONS.values() for name, _ in pairs}
     names_sql = ",".join(f"'{name}'" for name in sorted(names))
     rows = sql(command, f"SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list WHERE name IN ({names_sql})")
     assert set(rows.splitlines()) == {f"{name}|{arity}|0|s|utf8|2099200" for name, arity in wanted}
@@ -101,12 +106,17 @@ def check_connection(command, icu, stock, project, shell=False):
     pytest.param("full", {"SQLITE_ENABLE_ICUEX": "0"}, True, True, ALL_PROJECT - {"icuex"}, id="no-icuex"),
     pytest.param("full", {"SQLITE_ENABLE_PBLOB": "0"}, True, True, ALL_PROJECT - {"pblob"}, id="no-pblob"),
     pytest.param("full", {"SQLITE_ENABLE_REGEXPMATCHES": "0"}, True, True, ALL_PROJECT - {"regexpmatches"}, id="no-regexpmatches"),
-    pytest.param("full", {"SQLITE_EXTRA": "0"}, True, False, {"icuex", "pblob"}, id="project-only"),
+    pytest.param("full", {"SQLITE_ENABLE_INFOSCHEMA": "0"}, True, True, ALL_PROJECT - {"infoschema"}, id="no-infoschema"),
+    pytest.param("full", {"SQLITE_EXTRA": "0"}, True, False, {"icuex", "pblob", "infoschema"}, id="project-only"),
+    pytest.param("bare", {"USE_EXTRAS": "1", "SQLITE_ENABLE_PBLOB": "0"}, False, False, {"infoschema"}, id="infoschema-only"),
 ])
 def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, project):
     env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
     env.update(overrides, OUT_DIR=str(build_root))
+    infoschema_source = build_root / "cache/SQLiteInfoSchema/src/infoschema.c"
+    was_cached = infoschema_source.is_file()
     subprocess.run([HARNESS, "--preset", preset], cwd=tmp_path, env=env, check=True)
+    assert infoschema_source.is_file() == (was_cached or "infoschema" in project)
 
     # Copy only the redistributable prefix and validate its symlinks and .pc.
     prefix = tmp_path / "relocated"
