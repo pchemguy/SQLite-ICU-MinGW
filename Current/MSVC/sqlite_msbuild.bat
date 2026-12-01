@@ -30,10 +30,11 @@
 ::     SQLITE_EXTRA
 ::     USE_EXTRAS
 ::
-::   Run from an initialized MSVC x86 or x64 developer command prompt.
+::   An x86 build requires an initialized x86 MSVC developer command prompt.
+::   The environment helper can discover and activate x64 Build Tools.
 ::
 :: DOCUMENTATION
-::   See sqlite_msbuild.md for the complete build-system documentation.
+::   See README.md for the complete build-system documentation.
 :: =============================================================================
 
 :: ============================================================================ DISPATCHTER BEGIN
