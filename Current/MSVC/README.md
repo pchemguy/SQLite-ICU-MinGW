@@ -31,17 +31,44 @@ After a default build, check `out\bin` for `sqlite3.exe`, `sqlite3.dll`, `zlib1.
 
 ### Harness
 
-The build harness includes:
+[`sqlite_msbuild.bat`](sqlite_msbuild.bat) controls the build; NMake runs SQLite’s `Makefile.msc` to generate and compile the sources. The [preset launchers](#presets) set switches and call that same driver. Use the driver directly for a custom configuration or NMake target.
 
-- [`sqlite_msbuild.bat`](sqlite_msbuild.bat): SQLite build driver.
-- [`msbuild.bat`](msbuild.bat): MSVC toolchain discovery, activation and verification.
-- [`download_file.bat`](download_file.bat): Download a file to the cache.
-- [`extract_archive.bat`](extract_archive.bat): Extract a cached archive with Windows tar.
-- [`sqlite_ext_icuex.bat`](sqlite_ext_icuex.bat): Build hook for [ICUex](https://github.com/pchemguy/SQLiteICUex).
-- [`sqlite_ext_infoschema.bat`](sqlite_ext_infoschema.bat): Build hook for [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema).
-- [`sqlite_ext_pblob.bat`](sqlite_ext_pblob.bat): Build hook for [PBLOB](https://github.com/pchemguy/SQLitePackedBlob).
-- [`sqlite_ext_regexpmatches.bat`](sqlite_ext_regexpmatches.bat): Build hook for [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches).
-- [`tool/`](tool/): Source-preparation and diagnostic tools.
+#### Core driver and build dispatcher
+
+The entry point forwards its arguments with `call :MAIN %*` and returns that subroutine’s exit status. `:MAIN` is the build dispatcher: it calls labeled procedures in the same file (for example, `call :CORE_ENV`), selects optional stages by their switches, and stops when a checked stage fails. The core stages share paths and build settings in the driver’s local CMD environment:
+
+| Responsibility | What the driver does |
+|---|---|
+| Configuration and preflight | `:CORE_ENV` sets defaults, locates the Tcl tool directory and creates the output directories. After the MSVC environment check, `:BUILD_OPTIONS` initializes the Makefile settings, source list (`EXTRA_SRC`) and compiler definitions (`OPT_XTRA`). `:MAKE_DEBUG` handles diagnostic targets before any downloads. |
+| Input preparation | The SQLite and ZLIB stages specify what to download and where to extract it. `:ZLIB_BUILD` uses the `zlib` target in SQLite’s `Makefile.msc`; `:ICU_CONDA` stages ICU from the active Conda environment. |
+| Extension integration | `:SQLITE_BUILD_INIT` runs `.target_source` to prepare `out\build\tsrc`. The driver then runs `:EXTRA_SRC_STOCK` for stock modules and `:EXTRA_SRC_THIRD` for project hooks, in that order when both are enabled. |
+| Build and packaging | `:SQLITE_BUILD` passes `EXTRA_SRC` to NMake with `OPT_XTRA` in the environment, derives the DLL exports from the static library and regenerates the import library. `:COLLECT_BINARIES` copies the available [artifacts](#packaged-artifacts) on a best-effort basis. |
+
+#### Shared batch helpers
+
+- [`msbuild.bat`](msbuild.bat) runs once, before the driver selects architecture-specific settings. It [verifies the MSVC environment](#msvc-activation-and-environment-verification), attempting x64 activation first if none is active; it does not compile SQLite.
+- [`download_file.bat`](download_file.bat) takes the URL and cache filename chosen by a driver stage or hook. It reuses the cached file or downloads and validates the response before renaming the file into place; see the [download walkthrough](#download_filebat-walkthrough).
+- [`extract_archive.bat`](extract_archive.bat) takes the cached archive, destination and expected on-disk member from its caller. It reuses or extracts the tree and renames a versioned top-level directory when needed; see the [extraction walkthrough](#extract_archivebat-walkthrough).
+
+#### Stock modules and project hooks
+
+The stock source list lives in the driver: `SQLITE_EXTRA=1` selects modules from SQLite’s `ext/misc`. Project extensions are separate: with `USE_EXTRAS=1`, `:EXTRA_SRC_THIRD` discovers `sqlite_ext_*` beside the driver and calls each hook without arguments. Each hook checks its own switch. When enabled, it uses the driver’s cache and `tsrc` paths, stages its inputs, and appends its C sources to `EXTRA_SRC` and its definitions to `OPT_XTRA` in the caller’s environment. To integrate another extension, [add a hook](#adding-a-hook); the dispatch loop stays unchanged.
+
+| Bundled hook | Inputs it stages | What it adds to SQLite |
+|---|---|---|
+| [`sqlite_ext_icuex.bat`](sqlite_ext_icuex.bat) | `icuex.c` | [ICUex](https://github.com/pchemguy/SQLiteICUex): Unicode string functions and collations. |
+| [`sqlite_ext_infoschema.bat`](sqlite_ext_infoschema.bat) | `infoschema.c` | [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema): read-only virtual tables for SQLite metadata. |
+| [`sqlite_ext_pblob.bat`](sqlite_ext_pblob.bat) | `pblob.c` and FP16 headers | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob): functions that pack and unpack numeric arrays. |
+| [`sqlite_ext_regexpmatches.bat`](sqlite_ext_regexpmatches.bat) | `regexpmatches.c` | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches): functions that return successive regular-expression matches. |
+
+#### Source-preparation tools
+
+The stock stage and enabled project hooks use SQLite’s own `tool\cp.tcl` to copy sources into `tsrc`. They then run two [harness Tcl tools](tool/) on those copies with SQLite’s `jimsh0.exe`:
+
+- [`patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl) adapts or recognizes extension initializers and updates `misc_ext_init.c`. Its generated C dispatcher, `sqlite3ExtraAutoExtInit`, initializes extensions when SQLite opens a connection. The batch dispatcher `:MAIN` runs only at build time.
+- [`bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) expands local C and header includes in the staged sources before SQLite’s [amalgamation step](#how-extensions-enter-the-amalgamation).
+
+The optional [Conda environment scripts](pyenv/), [harness tests](#harness-tests) and [Python DLL-path diagnostic](tool/sqlite3_dll_path.py) run separately from the build.
 
 ### Switches
 
