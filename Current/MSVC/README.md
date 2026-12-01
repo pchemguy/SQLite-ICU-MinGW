@@ -65,9 +65,9 @@ Run one launcher from its own build base:
 | [sqlite_msbuild_bare.bat](sqlite_msbuild_bare.bat)                             | No        | No   | No               | None               |
 | [sqlite_msbuild_bare_icu.bat](sqlite_msbuild_bare_icu.bat)                     | Yes       | No   | No               | None               |
 | [sqlite_msbuild_bare_icu_ext.bat](sqlite_msbuild_bare_icu_ext.bat)             | Yes       | Yes  | Yes              | None               |
-| [sqlite_msbuild_bare_icu_ext_extra.bat](sqlite_msbuild_bare_icu_ext_extra.bat) | Yes | Yes | Yes | Enabled hooks |
+| [sqlite_msbuild_bare_icu_ext_extra.bat](sqlite_msbuild_bare_icu_ext_extra.bat) | Yes       | Yes  | Yes              | All bundled hooks  |
 
-The launchers set the group switches; individual hook settings are left to the caller. Launchers call the driver without forwarding arguments. Use `sqlite_msbuild.bat` directly for an NMake target or a custom combination.
+Each launcher sets the group switches shown above. The full preset also sets every bundled project extension switch to `1`, overriding any inherited `0`. Use `sqlite_msbuild.bat` directly for a custom combination or an NMake target; the launchers do not forward arguments.
 
 For example, to build project extensions without the stock modules, start in a fresh base, leave `USE_EXTRAS=1`, and disable both the stock set and the hook that requires its regex engine:
 

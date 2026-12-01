@@ -10,7 +10,7 @@ BASE = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="executes Windows batch files")
 
 
-def test_full_launcher_preserves_individual_switches(tmp_path):
+def test_full_launcher_enables_all_project_extensions(tmp_path):
     launcher = "sqlite_msbuild_bare_icu_ext_extra.bat"
     shutil.copyfile(BASE / launcher, tmp_path / launcher)
     (tmp_path / "sqlite_msbuild.bat").write_text("@set SQLITE_ENABLE_\n")
@@ -18,7 +18,8 @@ def test_full_launcher_preserves_individual_switches(tmp_path):
                 for p in BASE.glob("sqlite_ext_*.bat")}
     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", launcher], cwd=tmp_path,
                             env=dict(os.environ, **switches), capture_output=True, text=True, check=True)
-    assert all(f"{key}=0" in result.stdout.splitlines() for key in switches)
+    for key in switches:
+        assert f"{key}=1" in result.stdout.splitlines()
 
 
 @pytest.mark.parametrize("selected", ["0", "1"])
