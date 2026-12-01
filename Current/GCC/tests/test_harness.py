@@ -120,6 +120,8 @@ fi
     ([], {"SQLITE_ENABLE_INFOSCHEMA": "invalid"}, "SQLITE_ENABLE_INFOSCHEMA must be 0 or 1"),
     ([], {"USE_ICU": "0", "SQLITE_ENABLE_ICUEX": "1"}, "ICUex requires"),
     ([], {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "1"}, "RegexpMatches requires"),
+    (["--preset", "bare"], {"USE_EXTRAS": "1"}, "ICUex requires"),
+    (["--preset", "bare"], {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0"}, "RegexpMatches requires"),
 ])
 def test_invalid_configuration_precedes_download(tmp_path, arguments, settings, reason):
     root = tmp_path / "out"

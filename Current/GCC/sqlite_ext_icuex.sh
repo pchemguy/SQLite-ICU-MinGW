@@ -1,5 +1,5 @@
 # ICUex uses the upstream ICU integration.
-: "${SQLITE_ENABLE_ICUEX=$USE_ICU}"
+: "${SQLITE_ENABLE_ICUEX=1}"
 validate_switches SQLITE_ENABLE_ICUEX
 if (( SQLITE_ENABLE_ICUEX )); then
     (( USE_ICU )) || die 'ICUex requires USE_ICU=1.'

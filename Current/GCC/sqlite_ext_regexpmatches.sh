@@ -1,5 +1,5 @@
 # This source uses the private definitions in stock regexp.c and SQLite JSON.
-: "${SQLITE_ENABLE_REGEXPMATCHES=$SQLITE_EXTRA}"
+: "${SQLITE_ENABLE_REGEXPMATCHES=1}"
 validate_switches SQLITE_ENABLE_REGEXPMATCHES
 if (( SQLITE_ENABLE_REGEXPMATCHES )); then
     (( SQLITE_EXTRA )) || die 'RegexpMatches requires SQLITE_EXTRA=1 (stock regexp.c).'
