@@ -139,12 +139,12 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
 
 def test_drop_in_hook(build_root, tmp_path):
     """Adding or removing a hook is sufficient to change a full build."""
-    harness = tmp_path / "harness"
+    harness = tmp_path / "harness with spaces"
     harness.mkdir()
     driver = harness / HARNESS.name
     shutil.copy2(HARNESS, driver)
     shutil.copytree(HARNESS.parent / "tool", harness / "tool")
-    (harness / "dropin.c").write_text("""
+    (harness / "dropin probe.c").write_text("""
 static void dropinProbe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
     sqlite3_result_int(ctx, 42);
 }
@@ -153,7 +153,7 @@ int sqlite3DropinInit(sqlite3 *db){
 }
 """)
     hook = harness / "sqlite_ext_dropin.sh"
-    hook.write_text('add_source "$base/dropin.c" DROPIN\n')
+    hook.write_text('add_source "$base/dropin probe.c" DROPIN\n')
     env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
     # A switch owned by an absent hook must have no effect on the driver.
     env.update(OUT_DIR=str(build_root), SQLITE_ENABLE_ICUEX="unused")

@@ -469,7 +469,9 @@ mark_extensions_ready() {
 
 # Compile the CLI, shared library, and static archive with the selected sources.
 compile_sqlite() {
-    make_sqlite "EXTRA_SRC=${extra_src[*]}" sqlite3 libsqlite3.so libsqlite3.a
+    # Make uses EXTRA_SRC both as prerequisites and as arguments to the Tcl generator.
+    local -a make_src=("${extra_src[@]// /\\ }")
+    make_sqlite "EXTRA_SRC=${make_src[*]}" sqlite3 libsqlite3.so libsqlite3.a
 }
 
 # Run GNU Make in the configured tree with the effective options and supplied targets.
