@@ -180,18 +180,25 @@ To diagnose a rejected response, inspect the header log beside the target (for e
 
 The harness removes old `out\stdout.log` and `out\stderr.log` during setup; neither is a general build transcript.
 
+### `extract_archive.bat` walkthrough
+
+[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected path under `DST` of a file or directory from the archive; it is not the interruption marker.
+
+1. **Check for reuse.** The archive file (`SRC`) and destination directory (`DST`) must exist, even on a rerun. If `FLAG` exists and `DST\<archive-name>.part` does not, return success without invoking tar. If the marker exists, retry even if `FLAG` is already present.
+2. **Find the member.** Create or reuse the marker, then use Windows `tar -tf` to list matching archive paths in it. The pattern is the path of `FLAG` relative to `DST`, with `*` appended to the first component to allow a version suffix. No match is an error. Use an archive with one matching top-level entry: the wildcard neither validates a version nor rejects ambiguous matches.
+3. **Extract in place.** Extract the whole archive directly into `DST` and check that the matched member exists on disk. If its top-level name differs from the name in `FLAG`, move the extracted entry to the expected name. Keep that destination clear of conflicting entries.
+4. **Finish or retry.** Verify that `FLAG` exists at its final path, then remove the marker. A failed probe or extraction returns a nonzero status and leaves the marker for the next run; files already extracted are not rolled back. Unlike the downloader’s `.part` file, the extraction marker does not hold archive data.
+
 ### SQLite extraction
 
-[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. Pass the on-disk path of an archive member under the destination as `FLAG`. The archive file and destination directory must exist. Extraction is skipped only if the flag exists **and** the destination has no `<archive-name>.part` interruption marker.
-
-For SQLite, the flag is `out\sqlite\Makefile.msc` and the interruption marker is `out\sqlite.zip.part`. When extraction is needed, the helper probes the archive with Windows tar, extracts directly into the destination, checks the member and normalizes its top-level name if necessary. It removes the marker only on completion. A failed extraction returns a nonzero status and may leave files in place; a remaining marker requests another extraction on the next run. This marker is distinct from a downloader’s `.part` file in `out\cache`.
+For `out\cache\sqlite.zip`, the [extractor](#extract_archivebat-walkthrough) uses `out\sqlite\Makefile.msc` as the flag and `out\sqlite.zip.part` as the interruption marker.
 
 ### ZLIB staging and build
 
 When ZLIB is enabled:
 
-1. **Extract if needed.** The driver passes `out\sqlite\compat` as the destination and `zlib\win32\Makefile.msc` beneath it as the flag. The cached archive is required even for reuse.
-2. **Normalize the top-level name.** The extractor probes for `zlib*/win32/Makefile.msc`; for an archive rooted at `zlib-<version>` it renames the extracted root to `zlib`. Use an archive with one matching top-level tree and keep the destination clear of conflicting trees. The wildcard does not validate the version or reject ambiguous matches.
+1. **Extract if needed.** The driver passes `out\sqlite\compat` to the [extractor](#extract_archivebat-walkthrough) as the destination and `zlib\win32\Makefile.msc` beneath it as the flag.
+2. **Normalize the top-level name.** The extractor probes for `zlib*/win32/Makefile.msc`; for an archive rooted at `zlib-<version>` it renames the extracted root to `zlib`.
 3. **Build or reuse the DLL.** If `compat\zlib\zlib1.dll` is absent, the harness runs the `zlib` target of `Makefile.msc` with `ZLIBLIB=all` from the SQLite source directory. Otherwise it reuses the DLL.
 4. **Package the runtime.** During final collection, the harness copies `zlib1.dll` to `out\bin` if the file is present.
 
@@ -224,7 +231,7 @@ On later runs, the harness requires `.icu-staged` and revalidates the files alre
 
 ### FP16 headers for PBLOB
 
-The [PBLOB hook](sqlite_ext_pblob.bat) uses `out\cache\fp16_master.zip`. Its extraction flag is `out\sqlite\compat\FP16-master\`; the same [interruption-marker rule](#sqlite-extraction) applies. It copies `FP16-master\include\` into `out\build\tsrc\` even when extraction is skipped. Disabling the hook skips both the ZIP and the header copy.
+The [PBLOB hook](sqlite_ext_pblob.bat) uses `out\cache\fp16_master.zip`. Its extraction flag is `out\sqlite\compat\FP16-master\`; the same [interruption-marker rule](#extract_archivebat-walkthrough) applies. It copies `FP16-master\include\` into `out\build\tsrc\` even when extraction is skipped. Disabling the hook skips both the ZIP and the header copy.
 
 ## SQLite build settings and stock extensions
 
