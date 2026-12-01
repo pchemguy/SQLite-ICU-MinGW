@@ -1,6 +1,6 @@
 # Shared by the driver and the sqlite_ext_*.sh hooks.
 
-# Cache URL $1 at path $2 only after a complete, non-HTML HTTP 200 response.
+# Cache URL $1 at path $2 after HTTP 200 with a non-HTML Content-Type and a nonempty payload.
 download() {
     local url=$1 target=$2 response code media
     if [[ -s $target && -f $target ]]; then return; fi
@@ -12,7 +12,7 @@ download() {
     code=${response%% *}
     media=${response#* }
     media=${media,,}
-    if [[ $code != 200 || $media =~ ^[[:space:]]*text/html([[:space:]]*\;|[[:space:]]*$) || ! -s $work/download.part ]]; then
+    if [[ $code != 200 || -z ${media//[[:space:]]/} || $media =~ ^[[:space:]]*text/html([[:space:]]*\;|[[:space:]]*$) || ! -s $work/download.part ]]; then
         die "Invalid download ($response): $url"
     fi
     mv -fT -- "$work/download.part" "$target"

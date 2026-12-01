@@ -29,7 +29,8 @@ class Handler(BaseHTTPRequestHandler):
         code = {"/partial": 206, "/missing": 404}.get(self.path, 200)
         body = b"source"
         self.send_response(code)
-        self.send_header("Content-Type", "TeXt/HTML ; charset=utf-8" if self.path == "/html" else "application/octet-stream")
+        if self.path != "/no-type":
+            self.send_header("Content-Type", "TeXt/HTML ; charset=utf-8" if self.path == "/html" else "application/octet-stream")
         self.send_header("Content-Length", str(len(body) + (3 if self.path == "/short" else 0)))
         self.end_headers()
         self.wfile.write(body)
@@ -52,7 +53,7 @@ def server():
         http.server_close()
 
 
-@pytest.mark.parametrize("bad", ["html", "partial", "missing", "short"])
+@pytest.mark.parametrize("bad", ["html", "partial", "missing", "short", "no-type"])
 def test_download_rejects_then_recovers(tmp_path, server, bad):
     url, calls = server
     target = tmp_path / "cache/input"
