@@ -96,6 +96,7 @@ def check_connection(command, icu, stock, project, shell=False):
         assert {"ENABLE_SESSION", "ENABLE_PREUPDATE_HOOK", "ENABLE_RBU", "ENABLE_API_ARMOR",
                 "ENABLE_FTS5", "ENABLE_STAT4", "DQS=0", "MAX_ATTACHED=100", "MAX_EXPR_DEPTH=100"} <= options
         assert sql(command, "PRAGMA foreign_keys") == "1"
+        assert sql(command, "PRAGMA trusted_schema") == "1"
 
 
 @pytest.mark.parametrize(("preset", "overrides", "icu", "stock", "project"), [
@@ -118,6 +119,7 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
     infoschema_source = build_root / "cache/SQLiteInfoSchema/src/infoschema.c"
     was_cached = infoschema_source.is_file()
     subprocess.run([HARNESS, "--preset", preset], cwd=tmp_path, env=env, check=True)
+    assert "-DSQLITE_TRUSTED_SCHEMA=1" in (build_root / "build/build-inputs.txt").read_text().splitlines()
     assert infoschema_source.is_file() == (was_cached or "infoschema" in project)
 
     # Copy only the redistributable prefix and validate its symlinks and .pc.

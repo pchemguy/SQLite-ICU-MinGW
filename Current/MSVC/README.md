@@ -322,9 +322,12 @@ SQLITE_MAX_ATTACHED=100
 SQLITE_OMIT_DEPRECATED
 SQLITE_DEFAULT_FOREIGN_KEYS=1
 SQLITE_DEFAULT_SYNCHRONOUS=1
+SQLITE_TRUSTED_SCHEMA=1
 SQLITE_USE_URI=1
 SQLITE_SOUNDEX
 ```
+
+With `SQLITE_TRUSTED_SCHEMA=1`, `PRAGMA trusted_schema` returns `1` on a fresh library connection. The SQLite CLI sets its own connection to `OFF` during normal startup.
 
 `USE_ICU=1` also adds `SQLITE_ENABLE_ICU_COLLATIONS`. Each enabled extension stage appends its own definitions.
 
