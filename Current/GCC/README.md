@@ -48,7 +48,11 @@ OUT_DIR=./out-bare ./sqlite_build.sh --preset bare
 SQLITE_EXTRA=0 SQLITE_ENABLE_REGEXPMATCHES=0 ./sqlite_build.sh --preset full
 ```
 
-`bare` selects dependencies and extensions; it does not reset SQLite to upstream compile defaults. All presets enable session support, FTS3/4/5, RTree, GeoPoly, column metadata, DBPAGE, DBSTAT and carray. The [base compile flags](./sqlite_build.sh) also enable RBU, API armor and STAT4, disable double-quoted string literals (`SQLITE_DQS=0`), and enable foreign keys by default. `CC` selects the compiler (default `gcc`), `CFLAGS` defaults to `-O2`, and `JOBS` sets Make parallelism. `CPPFLAGS` and `LDFLAGS` are passed through to configure.
+`bare` selects dependencies and extensions; it does not reset SQLite to upstream compile defaults. All presets enable session support, FTS3/4/5, RTree, GeoPoly, column metadata, DBPAGE, DBSTAT and carray. The [base compile flags](./sqlite_build.sh) also enable RBU, API armor and STAT4, disable double-quoted string literals (`SQLITE_DQS=0`), and enable foreign keys by default.
+
+With `SQLITE_TRUSTED_SCHEMA=1`, `PRAGMA trusted_schema` returns `1` on a fresh library connection. The SQLite CLI sets its own connection to `OFF` during normal startup.
+
+`CC` selects the compiler (default `gcc`), `CFLAGS` defaults to `-O2`, and `JOBS` sets Make parallelism. `CPPFLAGS` and `LDFLAGS` are passed through to configure.
 
 ### System dependencies
 
