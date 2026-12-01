@@ -71,6 +71,24 @@ def test_sqlite_reuses_extracted_makefile(stage, tmp_path):
     assert (sqlite / "Makefile.msc").read_text() == "keep"
 
 
+def test_missing_sqlite_probe_fails_before_extraction(stage, tmp_path):
+    with zipfile.ZipFile(tmp_path / "sqlite.zip", "w") as archive:
+        archive.writestr("sqlite/other", "data")
+    assert stage("SQLITE_EXTRACT").returncode != 0
+    assert not (tmp_path / "sqlite/other").exists()
+    assert (tmp_path / "sqlite.zip.part").is_file()
+
+
+def test_zlib_tar_failure_is_not_masked_by_rename(stage, tmp_path):
+    (tmp_path / "blocked").write_text("not a directory")
+    with tarfile.open(tmp_path / "zlib.tar.gz", "w:gz") as archive:
+        archive.addfile(tarfile.TarInfo("zlib-1.4/win32/Makefile.msc"))
+        archive.addfile(tarfile.TarInfo("blocked/child"))
+    assert stage("ZLIB_EXTRACT").returncode != 0
+    assert (tmp_path / "zlib.tar.gz.part").is_file()
+    assert not (tmp_path / "zlib").exists()
+
+
 @pytest.mark.parametrize("names, valid", [
     (["zlib-1.3.1"], True), (["zlib-latest"], False), (["zlib-1.3", "zlib-1.4"], False),
 ])

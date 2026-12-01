@@ -28,7 +28,7 @@
 :: When top-level path element in archive includes version suffix, rename
 :: it automaticaly to match the FLAG.
 ::
-:: Use XSTARTED="%~4/%~nx3.part" flag to ensure atomic extraction.
+:: XSTARTED="%~4/%~nx3.part" marks an interrupted in-place extraction for retry.
 
 :: ============================================================================ MAIN BEGIN
 :: ============================================================================
@@ -79,7 +79,7 @@ if exist "%XSTARTED%" (
 :: Test archive for presence of probe.
 
 call :ARCHIVE_PROBE || (
-    set "EXIT_STATUS=%ERRORLEVEL%"
+    set "EXIT_STATUS=1"
     goto :EXTRACT_EXIT
 )
 
@@ -92,12 +92,13 @@ if "%EXIT_STATUS%"=="0" (
     echo %INFO% Extracted %NAME%.
 ) else (
     echo %ERROR% Failed to extract %NAME%. Error Code: %EXIT_STATUS%.
+    goto :EXTRACT_EXIT
 )
 
 :: Check file flag in extracted archive on disk.
 
 if not exist "%DST%/%ARCH_FLAG%" (
-    set "_EXIT_STATUS=1"
+    set "EXIT_STATUS=1"
     echo %ERROR% Extraction failed. "%DST%/%ARCH_FLAG%" not found.
     goto :EXTRACT_EXIT
 )
@@ -116,7 +117,7 @@ if /i not "%ARCH_LEAD%"=="%FLAG_LEAD%" (
 :: Check file flag in extracted archive on disk after rename.
 
 if not exist "%DST%/%FLAG%" (
-    set "_EXIT_STATUS=1"
+    set "EXIT_STATUS=1"
     echo %ERROR% Extraction failed. "%DST%/%FLAG%" not found.
     goto :EXTRACT_EXIT
 )
@@ -124,13 +125,13 @@ if not exist "%DST%/%FLAG%" (
 :: Delete XSTARTED
 
 del /q "%XSTARTED:/=\%" || (
-    set "_EXIT_STATUS=1"
+    set "EXIT_STATUS=1"
     echo %ERROR% Extraction failed. Failed to delete flag "%XSTARTED%".
     goto :EXTRACT_EXIT
 )
 
 if exist "%XSTARTED%" (
-    set "_EXIT_STATUS=1"
+    set "EXIT_STATUS=1"
     echo %ERROR% Extraction failed. Failed to delete flag "%XSTARTED%".
     goto :EXTRACT_EXIT
 )
