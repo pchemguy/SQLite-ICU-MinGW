@@ -169,7 +169,7 @@ add_source "$base/demo.c" DEMO
 
 ## Use the build from Conda Python
 
-Run the wrapper from Bash with a dedicated, writable, whitespace-free output path. The bundled bootstrap supports glibc-based x86-64 and AArch64 Linux. No prior activation is required: the target is `$OUT_DIR/conda` (default `./out/conda`), not the caller’s active Conda prefix.
+Run the wrapper from Bash with a dedicated, writable, whitespace-free output path. The bundled bootstrap supports glibc-based x86-64 and AArch64 Linux. No prior activation is required: the target is `$OUT_DIR/conda` (default `./out/conda`), not the caller’s active Conda prefix. To use another prefix, follow the [manual replacement procedure](#use-a-different-existing-conda-environment).
 
 ```bash
 ./sqlite_build_conda.sh --preset full

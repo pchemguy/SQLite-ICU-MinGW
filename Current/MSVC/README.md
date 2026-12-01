@@ -17,9 +17,9 @@ urls:
 
 **One base directory is for one build.** Use a separate copy of the harness and tools for each architecture, configuration or dependency installation. The script anchors its output paths to its own directory, not the caller’s working directory.
 
-**Use a build base whose full path contains no spaces, even for the bare preset.** SQLite’s NMake file (`Makefile.msc`) does not handle paths with spaces reliably: its [`.target_source` rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1957-L1965) uses `$(TOP)` without quotes. Quoting paths in the batch harness does not change those recipes. Also avoid `!` in paths that pass through CMD’s delayed expansion.
-
 ## Run a build
+
+**Use a build base whose full path contains no spaces, even for the bare preset.** SQLite’s NMake file (`Makefile.msc`) does not handle paths with spaces reliably: its [`.target_source` rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1957-L1965) uses `$(TOP)` without quotes. Quoting paths in the batch harness does not change those recipes. Also avoid `!` in paths that pass through CMD’s delayed expansion.
 
 1. Use Windows CMD with the MSVC C/C++ tools and Windows SDK installed (available with [Visual Studio or Build Tools](https://visualstudio.microsoft.com/downloads/)). An x64 toolchain can be discovered automatically; for x86, start from an initialized x86 Native Tools Command Prompt.
 2. For the default build, activate a Conda environment containing ICU for that same architecture. For a build without ICU or Conda, use the [bare preset](#presets). For a custom selection, turn off both ICU and ICUex, or turn off ICU and all project hooks.
