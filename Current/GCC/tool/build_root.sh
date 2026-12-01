@@ -27,15 +27,12 @@ lock_output_root() {
   flock "${lockfd}"
 }
 
-# A fresh wrapper build also owns the two outputs it explicitly replaces.
+# Claim a fresh root only when none of the managed paths already exist.
 check_output_ownership() {
   local marker=${out}/.sqlite-gcc-root path
   if [[ -f ${marker} ]]; then return 0; fi
   if [[ $1 == clean ]]; then die "Unmanaged output directory: ${out}"; fi
   for path in "${managed_paths[@]}"; do
-    if [[ $1 == rebuild && ( ${path} == "${out}/bin" || ${path} == "${out}/build" ) ]]; then
-      continue
-    fi
     [[ ! -e ${path} && ! -L ${path} ]] || die "Existing unmanaged path: ${path}"
   done
   touch "${marker}"

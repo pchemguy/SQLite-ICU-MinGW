@@ -22,7 +22,7 @@ main() {
   # shellcheck source=tool/build_root.sh
   source "${base}/tool/build_root.sh"
   resolve_output_root
-  open_build_root rebuild
+  open_build_root build
 
   local prefix="${out}/conda"
   ensure_conda_python "${prefix}" "${base}/tool/conda_env"
