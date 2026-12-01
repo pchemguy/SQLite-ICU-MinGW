@@ -37,16 +37,16 @@ def stage(tmp_path):
 
 def test_extract_relative_paths_without_changing_cwd(tmp_path):
     with zipfile.ZipFile(tmp_path / "input.zip", "w") as z:
-        z.writestr("inside", "ok")
+        z.writestr("parts & tools-1.0/inside", "ok")
     (tmp_path / "some dir").mkdir()
     driver = tmp_path / "check.bat"
     driver.write_text(f'@echo off\nset "BEFORE=%CD%"\nset "TAR="\ncall "{STOCK / "extract_archive.bat"}" '
-                      '"test" "some dir\\inside" "input.zip" "some dir" || exit /b 1\n'
+                      '"test" "some dir\\parts & tools\\inside" "input.zip" "some dir" || exit /b 1\n'
                       'if not "%CD%"=="%BEFORE%" exit /b 2\n')
     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", driver.name], cwd=tmp_path)
     assert result.returncode == 0
-    assert (tmp_path / "some dir/inside").read_text() == "ok"
-    assert not (tmp_path / "inside").exists()
+    assert (tmp_path / "some dir/parts & tools/inside").read_text() == "ok"
+    assert not (tmp_path / "parts & tools-1.0").exists()
 
 
 def test_tar_rejects_a_file_as_destination(tmp_path):
@@ -71,13 +71,28 @@ def test_sqlite_reuses_extracted_makefile(stage, tmp_path):
     assert (sqlite / "Makefile.msc").read_text() == "keep"
 
 
-@pytest.mark.parametrize("names, valid", [
-    (["zlib-1.3.1"], True), (["zlib-latest"], False), (["zlib-1.3", "zlib-1.4"], False),
-])
-def test_zlib_publishes_one_versioned_root(stage, tmp_path, names, valid):
+def test_missing_sqlite_probe_fails_before_extraction(stage, tmp_path):
+    with zipfile.ZipFile(tmp_path / "sqlite.zip", "w") as archive:
+        archive.writestr("sqlite/other", "data")
+    assert stage("SQLITE_EXTRACT").returncode != 0
+    assert not (tmp_path / "sqlite/other").exists()
+    assert (tmp_path / "sqlite.zip.part").is_file()
+
+
+def test_zlib_tar_failure_is_not_masked_by_rename(stage, tmp_path):
+    (tmp_path / "blocked").write_text("not a directory")
+    with tarfile.open(tmp_path / "zlib.tar.gz", "w:gz") as archive:
+        archive.addfile(tarfile.TarInfo("zlib-1.4/win32/Makefile.msc"))
+        archive.addfile(tarfile.TarInfo("blocked/child"))
+    assert stage("ZLIB_EXTRACT").returncode != 0
+    assert (tmp_path / "zlib.tar.gz.part").is_file()
+    assert not (tmp_path / "zlib").exists()
+
+
+@pytest.mark.parametrize("name, valid", [("zlib-1.3.1", True), ("zlib-latest", True), ("other", False)])
+def test_zlib_normalizes_matching_archive_root(stage, tmp_path, name, valid):
     with tarfile.open(tmp_path / "zlib.tar.gz", "w:gz") as tar:
-        for name in names:
-            tar.addfile(tarfile.TarInfo(f"{name}/win32/Makefile.msc"))
+        tar.addfile(tarfile.TarInfo(f"{name}/win32/Makefile.msc"))
     final = tmp_path / "zlib"
     result = stage("ZLIB_EXTRACT")
     assert (result.returncode == 0) == valid, result.stdout
@@ -88,8 +103,6 @@ def test_zlib_publishes_one_versioned_root(stage, tmp_path, names, valid):
         makefile.write_text("keep")
         assert stage("ZLIB_EXTRACT").returncode == 0
         assert makefile.read_text() == "keep"
-        makefile.unlink()
-        assert stage("ZLIB_EXTRACT").returncode != 0
 
 
 def test_zlib_requires_archive_even_when_flag_exists(stage, tmp_path):
@@ -144,35 +157,8 @@ def test_icu_missing_partner_never_publishes(stage, tmp_path):
     assert not (tmp_path / "icu").exists()
 
 
-@pytest.fixture(scope="module")
-def release_curl(tmp_path_factory):
-    """Stand in for GitHub's redirect and cURL's exit code without network access."""
-    cc = shutil.which("cl.exe")
-    if not cc:
-        pytest.skip("requires the MSVC developer prompt to build the cURL stub")
-    directory = tmp_path_factory.mktemp("release-curl")
-    source = directory / "curl.c"
-    source.write_text('#include <stdio.h>\n#include <stdlib.h>\n'
-                      'int main(void) { puts(getenv("EFFECTIVE_URL")); return atoi(getenv("CURL_RC")); }\n')
-    subprocess.run([cc, "/nologo", "curl.c"], cwd=directory, check=True)
-    return directory
-
-
-@pytest.mark.parametrize("url, rc, valid", [
-    ("https://github.com/madler/zlib/releases/tag/v1.4", 0, True),
-    ("https://github.com/madler/zlib/releases/tag/v1.3.1", 0, True),
-    ("https://github.com/madler/zlib/releases/tag/v1.4", 22, False),
-    ("https://github.com/other/zlib/releases/tag/v1.4", 0, False),
-    ("https://github.com/madler/zlib/releases/tag/v1..4", 0, False),
-    ("https://github.com/madler/zlib/releases/latest", 0, False),
-])
-def test_release_lookup(stage, tmp_path, release_curl, url, rc, valid):
-    (tmp_path / "download_file.bat").write_text('@>"asset.txt" echo %~3\n@exit /b 0\n')
-    result = stage("ZLIB_DOWNLOAD", EFFECTIVE_URL=url, CURL_RC=str(rc), ZLIB_VERSION="v9.9",
-                   PATH=str(release_curl) + os.pathsep + os.environ["PATH"])
-    assert (result.returncode == 0) == valid, result.stdout
-    asset = tmp_path / "asset.txt"
-    assert asset.exists() == valid
-    if valid:
-        version = url.rsplit("/v", 1)[1]
-        assert asset.read_text().strip() == f"https://github.com/madler/zlib/releases/download/v{version}/zlib-{version}.tar.gz"
+def test_zlib_download_requests_current_archive(stage, tmp_path):
+    (tmp_path / "download_file.bat").write_text('@echo %~2>"target.txt"\n@echo %~3>"url.txt"\n@exit /b 0\n')
+    assert stage("ZLIB_DOWNLOAD").returncode == 0
+    assert Path((tmp_path / "target.txt").read_text().strip()) == tmp_path / "zlib.tar.gz"
+    assert (tmp_path / "url.txt").read_text().strip() == "https://zlib.net/current/zlib.tar.gz"

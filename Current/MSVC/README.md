@@ -11,37 +11,25 @@ urls:
 [sqlite_msbuild.bat](sqlite_msbuild.bat) builds a customized SQLite distribution for x86 or x64 Windows using MSVC and SQLite’s `Makefile.msc`. Smaller [presets](#presets) use the same harness. The default build:
 
 - Builds or reuses ZLIB and stages ICU from the active Conda environment.
-- Compiles 15 stock SQLite `ext/misc` modules and the enabled project extensions into the SQLite amalgamation (`sqlite3.c`). The shipped hooks integrate [ICUex](https://github.com/pchemguy/SQLiteICUex), [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema), [PBLOB](https://github.com/pchemguy/SQLitePackedBlob), and [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches). The PBLOB hook stages its FP16 headers.
+- Compiles the selected stock SQLite `ext/misc` modules and project extensions into the amalgamation (`sqlite3.c`). The shipped hooks integrate [ICUex](https://github.com/pchemguy/SQLiteICUex), [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema), [PBLOB](https://github.com/pchemguy/SQLitePackedBlob), and [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches).
 - Registers the extensions’ SQL functions, collations, and virtual tables through a generated dispatcher when each connection opens. Applications do not need to load separate extension DLLs.
 - Packages the shell, runtime DLLs, SQLite headers, static library, and import library for `sqlite3.dll` under `out\`.
 
-**One base directory is for one build.** Use a separate copy of the harness and its tools for each target architecture, build configuration or dependency installation. Output paths are relative to `sqlite_msbuild.bat`, not the caller's current directory. Opening another developer prompt in a different directory does not isolate an x86 build from an x64 build.
+**One base directory is for one build.** Use a separate copy of the harness and tools for each architecture, configuration or dependency installation. The script anchors its output paths to its own directory, not the caller’s working directory.
 
 ## Run a build
 
-1. Use Windows CMD with the MSVC C/C++ tools and Windows SDK installed (available with [Visual Studio or Build Tools](https://visualstudio.microsoft.com/downloads/)). You may start from an already initialized **x64** or **x86 Native Tools Command Prompt**. If no MSVC environment is active, [msbuild.bat](msbuild.bat) can discover and activate an **x64** toolchain automatically; x86 builds require an already initialized x86 MSVC prompt.
-2. For the default build, activate a Conda environment containing ICU for the same target architecture. For a build without ICU or Conda, use the [bare preset](#presets). For a custom build without ICU, set `USE_ICU=0` and also set either `SQLITE_ENABLE_ICUEX=0` (skip ICUex) or `USE_EXTRAS=0` (skip all project hooks).
-3. From a directory containing a copy of the build harness, run:
+**Use a build base whose full path contains no spaces, even for the bare preset.** SQLite’s NMake file (`Makefile.msc`) does not handle paths with spaces reliably: its [`.target_source` rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1957-L1965) uses `$(TOP)` without quotes. Quoting paths in the batch harness does not change those recipes. Also avoid `!` in paths that pass through CMD’s delayed expansion.
 
-```cmd
-sqlite_msbuild.bat
-```
+1. Use Windows CMD with the MSVC C/C++ tools and Windows SDK installed (available with [Visual Studio or Build Tools](https://visualstudio.microsoft.com/downloads/)). An x64 toolchain can be discovered automatically; for x86, start from an initialized x86 Native Tools Command Prompt.
+2. For the default build, activate a Conda environment containing ICU for that same architecture. For a build without ICU or Conda, use the [bare preset](#presets). For a custom selection, turn off both ICU and ICUex, or turn off ICU and all project hooks.
+3. From the build base, run:
 
-After a default build, check `out\bin` for `sqlite3.exe`, `sqlite3.dll`, `zlib1.dll` and the versioned ICU DLLs. For example, run `out\bin\sqlite3.exe :memory: "SELECT sqlite_version();"` to exercise the packaged shell. That does not test linkage against the packaged import library; see [Packaged artifacts](#packaged-artifacts).
+   ```cmd
+   sqlite_msbuild.bat
+   ```
 
-### Harness
-
-The build harness includes
-
-- `sqlite_msbuild.bat`: Main script.
-- `msbuild.bat`: MSVC discovery, activation and verification helper. It reuses an active x86/x64 MSVC environment or, when none is active, discovers and activates x64 Build Tools/Visual Studio before validating the compiler, linker and supporting tools.
-- `download_file.bat`: cURL download helper.
-- `extract_archive.bat`: tar archive extraction helper.
-- `sqlite_ext_icuex.bat`:  [ICUex](https://github.com/pchemguy/SQLiteICUex) extension activation.
-- [sqlite_ext_infoschema.bat](sqlite_ext_infoschema.bat) stages and registers the InfoSchema virtual tables.
-- `sqlite_ext_pblob.bat`: [PBlob](https://github.com/pchemguy/SQLitePackedBlob) extension activation.
-- `sqlite_ext_regexpmatches.bat`: [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) extension activation.
-- `tool/`: additional helper scripts.
+After a default build, check `out\bin` for `sqlite3.exe`, `sqlite3.dll` and the versioned ICU DLLs. SQLite links ZLIB **statically** by default: `zlib1.dll` may also be collected, but SQLite does not need it at runtime. Run `out\bin\sqlite3.exe :memory: "SELECT sqlite_version();"` to exercise the shell. A shell query does not test the packaged DLL/import-library pair; see [Packaged artifacts](#packaged-artifacts).
 
 ### Switches
 
@@ -50,11 +38,11 @@ Use `0` or `1`. Defaults apply when the variables are unset.
 | Variable       | Default | Effect                                                                                                                                                                      |
 | -------------- | ------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `USE_ICU`      |     `1` | Stage Conda ICU, set the ICU include/library paths, add `SQLITE_ENABLE_ICU_COLLATIONS` and collect ICU runtime DLLs.                                                        |
-| `USE_ZLIB`     |     `1` | Obtain and build ZLIB, or reuse it from this build; collect `zlib1.dll`.                                                                                                    |
+| `USE_ZLIB`     |     `1` | Obtain and build ZLIB, or reuse it from this build. SQLite links ZLIB statically by default; collect `zlib1.dll` only if present. |
 | `SQLITE_EXTRA` |     `1` | Integrate the stock `ext\misc` modules. Any value other than `0` forces `USE_ZLIB=1`; only `1` runs the extension stage.                                                    |
 | `USE_EXTRAS`   |     `1` | Run the [project extension hooks](#project-extension-hooks) beside the driver. Setting it to `0` skips the hooks and their downloads without changing `SQLITE_EXTRA` or `USE_ZLIB`. |
 
-Stock and project extensions have separate switches but share the same [dispatcher](#how-extensions-enter-the-amalgamation). RegexpMatches needs `SQLITE_EXTRA=1` for the stock `regexp.c` implementation. ICUex needs `USE_ICU=1`; PBLOB stages its own FP16 headers. To omit just one project extension, use its [individual switch](#project-extension-hooks).
+Stock and project extensions have separate switches but use the same [dispatcher](#how-extensions-enter-the-amalgamation). Each shipped project hook defaults on when `USE_EXTRAS=1`. For a custom build, explicitly disable any hook whose prerequisite you turn off; see the [switch and dependency table](#project-extension-hooks).
 
 ### Presets
 
@@ -65,28 +53,21 @@ Run one launcher from its own build base:
 | [sqlite_msbuild_bare.bat](sqlite_msbuild_bare.bat)                             | No        | No   | No               | None               |
 | [sqlite_msbuild_bare_icu.bat](sqlite_msbuild_bare_icu.bat)                     | Yes       | No   | No               | None               |
 | [sqlite_msbuild_bare_icu_ext.bat](sqlite_msbuild_bare_icu_ext.bat)             | Yes       | Yes  | Yes              | None               |
-| [sqlite_msbuild_bare_icu_ext_extra.bat](sqlite_msbuild_bare_icu_ext_extra.bat) | Yes       | Yes  | Yes              | Enabled hooks      |
+| [sqlite_msbuild_bare_icu_ext_extra.bat](sqlite_msbuild_bare_icu_ext_extra.bat) | Yes       | Yes  | Yes              | All bundled hooks  |
 
-The launchers set their switches and call `sqlite_msbuild.bat` without forwarding arguments. Invoke the main script directly for a custom selection or NMake target. For example, to build the default configuration except for PBLOB and its FP16 headers, start in a fresh base and run:
+Each launcher sets the group switches shown above. The full preset also sets every bundled project extension switch to `1`, overriding any inherited `0`. Use `sqlite_msbuild.bat` directly for a custom combination or an NMake target; the launchers do not forward arguments.
 
-```cmd
-set "SQLITE_ENABLE_PBLOB=0"
-sqlite_msbuild.bat
-```
+The launchers set these variables in the calling CMD session. After running the bare launcher, for example, changing to a different build base does not turn the four group switches back on. Run a launcher in a child process (e.g. `cmd /c sqlite_msbuild_bare.bat`) to keep the current prompt unchanged, or explicitly set the switches before the next build.
 
-To build InfoSchema alone with the shipped hooks, run these commands from a separate build base.
+For example, to build project extensions without the stock modules, start in a fresh base, leave `USE_EXTRAS=1`, and disable both the stock set and the hook that requires its regex engine:
 
 ```cmd
-set "USE_ICU=0"
-set "USE_ZLIB=0"
 set "SQLITE_EXTRA=0"
-set "USE_EXTRAS=1"
-set "SQLITE_ENABLE_ICUEX=0"
-set "SQLITE_ENABLE_PBLOB=0"
 set "SQLITE_ENABLE_REGEXPMATCHES=0"
-set "SQLITE_ENABLE_INFOSCHEMA=1"
 sqlite_msbuild.bat
 ```
+
+To select just one project extension, set the other hook switches to `0` and keep the selected hook’s prerequisites enabled. To skip all project hooks and their downloads, set `USE_EXTRAS=0`.
 
 ### NMake targets and diagnostics
 
@@ -100,6 +81,47 @@ Invocation: `sqlite_msbuild.bat [NMAKE_TARGET_OR_OPTION ...]`. Ordinary argument
 
 A diagnostic is recognized only as the **first** argument and requires an existing `out\sqlite\Makefile.msc`. Once dispatched, it stops the normal build and returns `100` regardless of NMake's status. A preflight failure is a different exit path.
 
+## Harness
+
+[`sqlite_msbuild.bat`](sqlite_msbuild.bat) controls the build; NMake runs SQLite’s `Makefile.msc` to generate and compile the sources. The [preset launchers](#presets) set switches and call that same driver. Use the driver directly for a custom configuration or NMake target.
+
+### Core driver and build dispatcher
+
+The entry point forwards its arguments with `call :MAIN %*` and returns that subroutine’s exit status. `:MAIN` is the build dispatcher: it calls labeled procedures in the same file (for example, `call :CORE_ENV`), selects optional stages by their switches, and stops when a checked stage fails. The core stages share paths and build settings in the driver’s local CMD environment:
+
+| Responsibility | What the driver does |
+|---|---|
+| Configuration and preflight | `:CORE_ENV` sets defaults, locates the Tcl tool directory and creates the output directories. After the MSVC environment check, `:BUILD_OPTIONS` initializes the Makefile settings, source list (`EXTRA_SRC`) and compiler definitions (`OPT_XTRA`). `:MAKE_DEBUG` handles diagnostic targets before any downloads. |
+| Input preparation | The SQLite and ZLIB stages specify what to download and where to extract it. `:ZLIB_BUILD` uses the `zlib` target in SQLite’s `Makefile.msc`; `:ICU_CONDA` stages ICU from the active Conda environment. |
+| Extension integration | `:SQLITE_BUILD_INIT` runs `.target_source` to prepare `out\build\tsrc`. The driver then runs `:EXTRA_SRC_STOCK` for stock modules and `:EXTRA_SRC_THIRD` for project hooks, in that order when both are enabled. |
+| Build and packaging | `:SQLITE_BUILD` passes `EXTRA_SRC` to NMake with `OPT_XTRA` in the environment, derives the DLL exports from the static library and regenerates the import library. `:COLLECT_BINARIES` copies the available [artifacts](#packaged-artifacts) on a best-effort basis. |
+
+### Shared batch helpers
+
+- [`msbuild.bat`](msbuild.bat) runs once, before the driver selects architecture-specific settings. It [verifies the MSVC environment](#msvc-activation-and-environment-verification), attempting x64 activation first if none is active; it does not compile SQLite.
+- [`download_file.bat`](download_file.bat) takes the URL and cache filename chosen by a driver stage or hook. It reuses the cached file or downloads and validates the response before renaming the file into place; see the [download walkthrough](#download_filebat-walkthrough).
+- [`extract_archive.bat`](extract_archive.bat) takes the cached archive, destination and expected on-disk member from its caller. It reuses or extracts the tree and renames a versioned top-level directory when needed; see the [extraction walkthrough](#extract_archivebat-walkthrough).
+
+### Stock modules and project hooks
+
+The stock source list lives in the driver: `SQLITE_EXTRA=1` selects modules from SQLite’s `ext/misc`. Project extensions are separate: with `USE_EXTRAS=1`, `:EXTRA_SRC_THIRD` discovers `sqlite_ext_*` beside the driver and calls each hook without arguments. Each hook checks its own switch. When enabled, it uses the driver’s cache and `tsrc` paths, stages its inputs, and appends its C sources to `EXTRA_SRC` and its definitions to `OPT_XTRA` in the caller’s environment. To integrate another extension, [add a hook](#adding-a-hook); the dispatch loop stays unchanged.
+
+| Bundled hook | Inputs it stages | What it adds to SQLite |
+|---|---|---|
+| [`sqlite_ext_icuex.bat`](sqlite_ext_icuex.bat) | `icuex.c` | [ICUex](https://github.com/pchemguy/SQLiteICUex): Unicode string functions and collations. |
+| [`sqlite_ext_infoschema.bat`](sqlite_ext_infoschema.bat) | `infoschema.c` | [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema): read-only virtual tables for SQLite metadata. |
+| [`sqlite_ext_pblob.bat`](sqlite_ext_pblob.bat) | `pblob.c` and FP16 headers | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob): functions that pack and unpack numeric arrays. |
+| [`sqlite_ext_regexpmatches.bat`](sqlite_ext_regexpmatches.bat) | `regexpmatches.c` | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches): functions that return successive regular-expression matches. |
+
+### Source-preparation tools
+
+The stock stage and enabled project hooks use SQLite’s own `tool\cp.tcl` to copy sources into `tsrc`. They then run two [harness Tcl tools](tool/) on those copies with SQLite’s `jimsh0.exe`:
+
+- [`patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl) adapts or recognizes extension initializers and updates `misc_ext_init.c`. Its generated C dispatcher, `sqlite3ExtraAutoExtInit`, initializes extensions when SQLite opens a connection. The batch dispatcher `:MAIN` runs only at build time.
+- [`bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) expands local C and header includes in the staged sources before SQLite’s [amalgamation step](#how-extensions-enter-the-amalgamation).
+
+The optional [Conda environment scripts](pyenv/), [harness tests](#harness-tests) and [Python DLL-path diagnostic](tool/sqlite3_dll_path.py) run separately from the build.
+
 ## MSVC activation and environment verification
 
 [msbuild.bat](msbuild.bat) runs **once** near the start of the SQLite harness, before architecture-specific dependency paths are selected. Despite its name, it does not build SQLite with MSBuild and does not install Visual Studio or Build Tools. Its job is to establish or validate the MSVC command-line environment required by the NMake build.
@@ -107,7 +129,7 @@ A diagnostic is recognized only as the **first** argument and requires an existi
 If `VSINSTALLDIR` is already defined, the helper skips activation and verifies the active x86 or x64 environment. Otherwise it looks for `vcvars64.bat` in this order:
 
 1. The explicit `VCVARS` setting or, if unset, `vcvars64.bat` on `PATH`.
-2. Visual Studio installation directories, including a sibling `Microsoft Visual Studio` directory.
+2. The `Microsoft Visual Studio` directories under `%ProgramFiles%` and `%ProgramFiles(x86)%`, then `\dev\Microsoft Visual Studio` on the batch file’s drive.
 3. Local or sibling Build Tools directories, then the directories named by `MSBUILDTOOLS`, `BUILDTOOLS` and `MSBUILD`.
 
 Automatic activation selects **x64**. For x86, start from an already initialized x86 Native Tools Command Prompt.
@@ -164,48 +186,65 @@ The main script's directory is `PROJDIR`. It searches `tool\`, `tools\` and `ext
 | Component | On a cache miss | Cache target |
 |---|---|---|
 | SQLite | Fetch `https://sqlite.org/src/zip/sqlite.zip` (a source snapshot, not a pinned release). | `out\cache\sqlite.zip` |
-| ZLIB | Follow `https://github.com/madler/zlib/releases/latest` and record the effective URL in `out\cache\zlib-release-url.txt`. Check cURL's status and require this repository's `/releases/tag/v<version>` with a dotted numeric version before requesting `/releases/download/v<version>/zlib-<version>.tar.gz`. | `out\cache\zlib.tar.gz` |
-| Project extension sources | Each enabled hook downloads its single C file from its project's `main` branch. | `out\cache\SQLiteICUex\src\icuex.c`, `out\cache\SQLiteInfoSchema\src\infoschema.c`, `out\cache\SQLitePackedBlob\src\pblob.c`, `out\cache\SQLiteRegexpMatches\src\regexpmatches.c` |
+| ZLIB | Fetch the current source archive from `https://zlib.net/current/zlib.tar.gz`. | `out\cache\zlib.tar.gz` |
+| Project extension sources | Each enabled shipped hook fetches its C source from the extension repository’s `main` branch. | `out\cache\<repository>\src\<name>.c` |
 | FP16 (PBLOB only) | Fetch the [FP16](https://github.com/Maratyszcza/FP16) `master` archive. | `out\cache\fp16_master.zip` |
 
-If the target file exists, the download stage returns success without inspecting its contents or contacting the server. For ZLIB this also skips the latest-release lookup. There is no automatic refresh, checksum verification, ETag check or version comparison. See [Reproducing a build](#reproducing-a-build) for what to retain.
+#### `download_file.bat` walkthrough
+
+The driver and project hooks call [`download_file.bat`](download_file.bat) with three required arguments: `"NAME" "TARGET" "URL"`. `NAME` labels console messages. The helper resolves `TARGET` to a full path; its parent directory must already exist.
+
+1. **Check the cache.** If `TARGET` is a file, reuse it as-is without contacting the server. A directory at `TARGET` is an error. A leftover `<target>.part` is not a cache hit.
+2. **Fetch on a miss.** Remove the old `<target>.log` if present, then issue a GET with `curl.exe` (no separate HEAD request). Curl follows redirects and retries transient failures up to three times. It writes the body to `<target>.part` and the response headers to `<target>.log`.
+3. **Check the final response.** After curl succeeds, `:PARSE_HEADERS` reads the log. Each HTTP status line resets the saved content type, so an earlier redirect cannot supply it. The final response must have status `200` and a nonempty `Content-Type` other than `text/html` (case-insensitive, ignoring parameters). The helper does not inspect the payload or any archive members.
+4. **Publish or fail.** Only after validation does the helper rename `<target>.part` to `TARGET`. A failed transfer or rejected response leaves the cache target unpublished. On exit, the helper attempts to remove any leftover partial file. It returns `0` for a cache hit or completed download, and `1` on error, including a failed rename or cleanup.
+
+There is no automatic refresh, checksum verification, ETag check or version comparison. To fetch a file again, move its cache entry aside. See [Reproducing a build](#reproducing-a-build) for what to retain.
 
 #### Network access
 
-A first build fetches the SQLite snapshot from `sqlite.org`. Enabled components may also need `github.com` (ZLIB releases and the FP16 archive), the hosts to which GitHub redirects those downloads, and `raw.githubusercontent.com` (the project C sources). The SQLite harness stages ICU from the active Conda prefix; it does not fetch an ICU release. On a fully cached build none of these downloads requires a network request, but the local tool and ICU environment checks still apply.
+A cold build uses `sqlite.org` for SQLite, `zlib.net` for ZLIB if selected, `raw.githubusercontent.com` for the selected project sources, and GitHub and its archive redirect host for FP16 when needed. ICU is staged from the active Conda prefix. Fully cached source downloads need no network requests; the same local tool and ICU preflight checks still run.
 
 #### Download validation and logs
 
-The shared [download_file.bat](download_file.bat) interface is `download_file.bat "NAME" "TARGET" "URL"`. On a miss, it downloads to `<target>.part` using a redirect-following GET with retries; it does not send a separate HEAD request. Before renaming the partial file, the helper requires a successful cURL exit and final HTTP status `200`. It rejects `text/html` regardless of case or media-type parameters; a missing or generic content type is not by itself an error. A leftover `.part` is never a cache hit.
-
-Download progress and errors go to the console on stderr. For SQLite and ZLIB, look under `out\cache` for these logs:
-
-| What to inspect | SQLite | ZLIB |
-|---|---|---|
-| Response headers across redirects | `sqlite.log` | `zlib.tar.log` |
-| Final HTTP status and content type | `sqlite.zip.response.log` | `zlib.tar.gz.response.log` |
-| Effective URL from the latest-release lookup | No release lookup | `zlib-release-url.txt` |
+To diagnose a rejected response, inspect the header log beside the target (for example, `out\cache\sqlite.zip.log` or `out\cache\zlib.tar.gz.log`). It contains the redirect chain and final response headers. Curl progress and errors go to the console, along with the helper’s validation result.
 
 The harness removes old `out\stdout.log` and `out\stderr.log` during setup; neither is a general build transcript.
 
+### `extract_archive.bat` walkthrough
+
+[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected on-disk path under `DST` of a file or directory from the archive, not the interruption marker. When a distribution ships inside a version-suffixed top-level directory, the caller supplies the unversioned directory name in `FLAG` without having to know the release version.
+
+1. **Check for reuse.** The archive file (`SRC`) and destination directory (`DST`) must exist, even on a rerun. If `FLAG` exists and `DST\<archive-name>.part` does not, return success without invoking tar. If the marker exists, retry even if `FLAG` is already present.
+2. **Find the container name.** Take the path of `FLAG` relative to `DST`, append `*` to its first component only, and pass that glob to Windows `tar -tf`. The helper creates or reuses the interruption marker to hold the listing. The matched path reveals the actual top-level directory name, including any version suffix. No match is an error. Use an archive with one matching root: the glob neither validates a version nor rejects ambiguous matches.
+3. **Extract, then strip the suffix.** Extract the whole archive into `DST` and check that the listed member exists on disk. If the container name differs from the one in `FLAG`, rename the extracted directory to the expected name. If the names already match, no rename is needed. Keep the destination clear of conflicting entries.
+4. **Finish or retry.** Verify that `FLAG` exists at its final path, then remove the marker. A failed probe or extraction returns a nonzero status and leaves the marker for the next run; files already extracted are not rolled back. Unlike the downloader’s `.part` file, the extraction marker does not hold archive data.
+
+**ZLIB example.** Here `DST` is `out\sqlite\compat`, and the tar command is shown from the build base.
+
+| Step | Path or operation |
+|---|---|
+| On-disk flag supplied by the caller | `out\sqlite\compat\zlib\win32\Makefile.msc` |
+| List the archive using the derived glob | `"%windir%\System32\tar.exe" -tf "out\cache\zlib.tar.gz" "zlib*/win32/Makefile.msc"` |
+| Example member reported by tar | `zlib-1.3.1/win32/Makefile.msc` |
+| Rename after extraction | Rename `zlib-1.3.1` to `zlib` under `DST`. The makefile is now at the supplied flag path. |
+
 ### SQLite extraction
 
-[extract_archive.bat](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `FLAG` is the on-disk path of a file or directory supplied by the archive. Paths are resolved relative to the caller. After checking that the archive file and destination directory exist, the helper skips extraction if `FLAG` exists. Otherwise it runs `"%TAR%" -x -f "%SRC%" -C "%DST%"` without changing the working directory and returns tar's status. When called independently with `TAR` unset, it uses `%SystemRoot%\System32\tar.exe`.
-
-For SQLite, the flag is `out\sqlite\Makefile.msc`, supplied by `sqlite.zip`. Its presence skips extraction; it does not prove that every other file was extracted.
+For `out\cache\sqlite.zip`, the [extractor](#extract_archivebat-walkthrough) uses `out\sqlite\Makefile.msc` as the flag and `out\sqlite.zip.part` as the interruption marker.
 
 ### ZLIB staging and build
 
 When ZLIB is enabled:
 
-1. **Extract if needed.** `:ZLIB_EXTRACT` passes the existing `out\sqlite\compat` directory to the extractor. The cached archive is required on every run, even when `compat\zlib\win32\Makefile.msc` already exists and extraction is skipped.
-2. **Normalize the directory name.** For a fresh extraction, the harness requires one `zlib-<dotted-numeric-version>` directory containing `win32\Makefile.msc` and renames it to `zlib`. Keep unrelated or leftover `zlib-*` directories out of `compat`; the harness will not choose between multiple matches or overwrite an existing `zlib` directory.
-3. **Build or reuse the DLL.** If `compat\zlib\zlib1.dll` is absent, the harness runs the `zlib` target of `Makefile.msc` with `ZLIBLIB=all` from the SQLite source directory. Otherwise it reuses the DLL.
-4. **Package the runtime.** During final collection, the harness copies `zlib1.dll` to `out\bin` if the file is present.
+1. **Extract if needed.** The driver passes `out\sqlite\compat` to the [extractor](#extract_archivebat-walkthrough) as the destination and `zlib\win32\Makefile.msc` beneath it as the flag.
+2. **Normalize the top-level name.** The extractor probes for `zlib*/win32/Makefile.msc`; for an archive rooted at `zlib-<version>` it renames the extracted root to `zlib`.
+3. **Build ZLIB.** If `compat\zlib\zlib1.dll` is absent, the driver runs SQLite's `zlib` target with `ZLIBLIB=all` to build the static library and DLL. An existing DLL skips this explicit invocation only.
+4. **Link and collect.** The default SQLite build links `zlib.lib` statically. Building the shell can invoke the upstream [ZLIB recipe](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L2383-L2384) again; it cleans the ZLIB outputs before rebuilding the selected library. The collector copies `zlib1.dll` if it remains. Its absence is not evidence that SQLite lacks ZLIB support.
 
 ### Conda ICU staging
 
-Conda is the only ICU source in this harness. The earlier Visual Studio source build produced a small `icudt` stub DLL rather than the full ICU data DLL. Staging the headers, import libraries and data-bearing runtime DLLs from one Conda installation avoids that limitation. The checks below establish file presence, nonzero size and matching runtime names; they do **not** exercise a data-dependent ICU operation.
+Conda supplies the ICU headers, import libraries, and runtime DLLs, including the data DLL needed for locale-sensitive operations. Staging one installation prevents a build from mixing files from different prefixes. The checks below establish file presence, nonzero size and matching runtime names; they do **not** exercise a data-dependent ICU operation.
 
 On first use, `:ICU_CONDA` stages one installation:
 
@@ -229,6 +268,24 @@ A valid set contains exactly one versioned common DLL (`icuuc<digits>.dll`) and 
 - Runtime: `icuinfo.exe`, the common DLL, and `icuin<digits>.dll` and `icudt<digits>.dll` with the **same suffix** as the common DLL.
 
 On later runs, the harness requires `.icu-staged` and revalidates the files already staged. It does not fill missing components from the active prefix or refresh them when Conda changes. Only runtime DLLs are collected into `out\bin`; the staged ICU headers, import libraries and `icuinfo.exe` stay in the compatibility tree.
+
+#### Verify upstream ICU
+
+Run these statements on the **same connection** in any ICU-enabled build, including the bare ICU preset with no project extensions. The first query exercises SQLite's upstream ICU casing; the last compares the same two characters using two locales' collation data. Neither check uses ICUex or the extension dispatcher.
+
+```sql
+SELECT hex(lower('I', 'tr_TR')) AS turkish_lower_i;  -- C4B1
+SELECT icu_load_collation('sv_SE', 'probe_sv');
+SELECT icu_load_collation('de_DE', 'probe_de');
+SELECT (char(228) COLLATE probe_sv > 'z') AS swedish_after_z,
+       (char(228) COLLATE probe_de < 'z') AS german_before_z;
+```
+
+The last query should return `1 | 1`: Swedish sorts `ä` after `z`; German sorts it before `z`. This checks those locale data, not the completeness of the entire ICU installation.
+
+### FP16 headers for PBLOB
+
+The [PBLOB hook](sqlite_ext_pblob.bat) uses `out\cache\fp16_master.zip`. Its extraction flag is `out\sqlite\compat\FP16-master\`; the same [interruption-marker rule](#extract_archivebat-walkthrough) applies. It copies `FP16-master\include\` into `out\build\tsrc\` even when extraction is skipped. Disabling the hook skips both the ZIP and the header copy.
 
 ## SQLite build settings and stock extensions
 
@@ -283,7 +340,7 @@ Directory setup creates `out\build\tsrc`, but an empty directory is not a prepar
 
 ### Stock SQLite extensions
 
-With `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` selects these 15 modules from SQLite's `ext\misc` and enables the corresponding compiler definitions:
+With `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` selects the following modules from SQLite’s `ext\misc` and enables the corresponding compiler definitions:
 
 | Source file | Compile definition |
 |---|---|
@@ -310,108 +367,106 @@ There are two distinct jobs: put the extension's C code in `sqlite3.c`, and arra
 1. **Copy the inputs into `tsrc`.** The stock stage runs SQLite's `tool\cp.tcl` with `out\build\jimsh0.exe` to copy the selected `ext\misc` sources. Each enabled project hook later copies its own cached C source into the same workspace.
 2. **Adapt the initializers and update the dispatcher.** [patch_sqlite_misc_autoext.tcl](tool/patch_sqlite_misc_autoext.tcl) adapts loadable-extension entry points for a core build, or recognizes an existing `sqlite3<Name>Init(sqlite3*)` initializer. It writes `misc_ext_init.c`, preserving earlier registrations when a later hook runs. The generated `sqlite3ExtraAutoExtInit` calls only initializers whose `SQLITE_ENABLE_*` definitions are enabled and stops on the first error.
 3. **Bundle local includes.** [bundle_extra_src.tcl](tool/bundle_extra_src.tcl) expands literal includes that resolve to local files in `tsrc`. Bare `sqlite3.h` and `sqlite3ext.h` are not embedded again; ordinary nonlocal includes are left to the compiler. This lets the prepared C files carry their local dependencies into the amalgamation.
-4. **Assemble `EXTRA_SRC`.** The stock stage appends its prepared modules and `misc_ext_init.c`, and sets `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` in `OPT_XTRA`. Each project hook appends its prepared C file and enables its own definition without replacing earlier entries.
+4. **Assemble `EXTRA_SRC`.** The stock stage appends its modules and `misc_ext_init.c` and sets `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit`. Project hooks append their C sources and definitions. In a project-only build, the driver adds the dispatcher after the hooks, and only if a source was selected.
 5. **Generate and compile `sqlite3.c`.** `Makefile.msc` passes the ordered `EXTRA_SRC` list to SQLite's amalgamation generator. The extension code becomes part of the same C translation unit as SQLite; for example, RegexpMatches follows and can use the stock `regexp.c` implementation. When an application opens a connection, SQLite invokes the selected dispatcher. No separate extension DLLs or `.load` commands are needed.
 
 For an example of adapting this workflow to another extension, see [SQLiteExtensionTemplate](https://github.com/pchemguy/SQLiteExtensionTemplate). The [SQLite MSVC Build / Amalgamation Integration field note](https://github.com/pchemguy/Field-Notes/tree/main/notes/11-sqlite-msvc-build) discusses the underlying SQLite build mechanisms.
 
 #### Verify dispatcher integration
 
-If you enabled stock extensions (`SQLITE_EXTRA=1`), project extensions (`USE_EXTRAS=1`), or both, run this query in `out\bin\sqlite3.exe`:
+When the build includes at least one stock or project extension source, run this query on a fresh connection:
 
 ```sql
 SELECT sqlite_compileoption_used('EXTRA_AUTOEXT') AS dispatcher;
 ```
 
-Expect `1` in the `dispatcher` column. A `0` means the running SQLite library was compiled without the dispatcher option (`-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit`). To check whether individual extensions registered, use the [post-build registration checks](#post-build-registration-checks).
+Expect `1` when the dispatcher option was compiled in and `0` when no extension sources were selected. The compile option does not establish that a particular extension registered; use the [registration checks](#post-build-registration-checks) for that.
 
 ## Project extension hooks
 
 When `USE_EXTRAS=1`, the driver discovers and calls each project hook beside it. Each shipped hook enables its extension by default. Set an individual switch to `0` before calling `sqlite_msbuild.bat` to skip that extension and its downloads. The enabled extensions are compiled into SQLite.
 
-| Extension | Switch | SQL interface | Build dependency |
+| Project extension | Hook switch | SQL interface | Build dependency |
 |---|---|---|---|
-| [ICUex](sqlite_ext_icuex.bat) | `SQLITE_ENABLE_ICUEX` | `UTF_CI` and `UTF_CI_AI` collations; `str_casefold()` and `str_normalize()`. | `USE_ICU=1` supplies the Conda ICU headers and libraries. |
-| [InfoSchema](sqlite_ext_infoschema.bat) | `SQLITE_ENABLE_INFOSCHEMA` | Read-only metadata tables such as `funcs`, `tables` and `stats`. [Shortcut queries](https://github.com/pchemguy/SQLiteInfoSchema#build-and-query) | Uses SQLite's own virtual-table and metadata interfaces. |
-| [PBLOB](sqlite_ext_pblob.bat) | `SQLITE_ENABLE_PBLOB` | `pblob_pack()` and `pblob_unpack()` convert between one-dimensional numeric JSON arrays and binary16 or binary32 floating-point BLOBs. | Uses SQLite's internal JSON routines. The hook copies [FP16 headers](#fp16-headers-for-pblob) from `out\sqlite\compat\FP16-master\include` into `out\build\tsrc`; no FP16 library is built. |
-| [RegexpMatches](sqlite_ext_regexpmatches.bat) | `SQLITE_ENABLE_REGEXPMATCHES` | `regexp_matches()` and `regexpi_matches()` return successive matches as a JSON array. | `SQLITE_EXTRA=1` supplies stock `regexp.c`, which must precede this extension in the amalgamation. The extension also uses SQLite's JSON internals. |
-
-### FP16 headers for PBLOB
-
-The [PBLOB hook](sqlite_ext_pblob.bat) uses `out\cache\fp16_master.zip`. It extracts the archive under `out\sqlite\compat` unless `FP16-master\` already exists, then copies the contents of `FP16-master\include\` into `out\build\tsrc\` before bundling `pblob.c`. Reusing the extracted directory skips unpacking, not the header copy. There is no separate FP16 library to link or DLL to distribute; disabling PBLOB skips this dependency.
+| [ICUex](https://github.com/pchemguy/SQLiteICUex) | [`SQLITE_ENABLE_ICUEX`](sqlite_ext_icuex.bat) | `UTF_CI` and `UTF_CI_AI` collations; `str_casefold()` and `str_normalize()`. | `USE_ICU=1` supplies ICU. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](sqlite_ext_infoschema.bat) | Read-only virtual tables for SQLite metadata, including `funcs`, `tables` and `stats`. | SQLite’s virtual-table and metadata interfaces; no external library. |
+| [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | [`SQLITE_ENABLE_PBLOB`](sqlite_ext_pblob.bat) | `pblob_pack()` and `pblob_unpack()` convert between numeric JSON arrays and binary16/binary32 BLOBs. | SQLite’s private JSON code and [FP16 headers](#fp16-headers-for-pblob); no FP16 library. |
+| [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | [`SQLITE_ENABLE_REGEXPMATCHES`](sqlite_ext_regexpmatches.bat) | `regexp_matches()` and `regexpi_matches()` return successive matches as a JSON array. | SQLite’s private JSON code and the stock `regexp.c` engine (`SQLITE_EXTRA=1`), which must precede this source in the amalgamation. |
 
 ### Post-build registration checks
 
-After a full build, this query exercises the shipped project extensions on one shell connection.
+From the build base, open a fresh connection with `out\bin\sqlite3.exe -init NUL :memory:`. The registry queries below are safe for any preset: an omitted extension contributes no matching rows. Run a functional query only for an extension you enabled.
 
-```cmd
-out\bin\sqlite3.exe :memory: "SELECT str_casefold('ABC'), typeof(pblob_pack('[1,2]')), regexp_matches('[0-9]+','a12b3'), EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1);"
-```
-
-The expected row is `abc|blob|["12","3"]|1`.
-
-From the build base, start the packaged shell with `out\bin\sqlite3.exe :memory:`. Run the query for each extension you enabled and compare its rows with the expected results below.
-
-**InfoSchema**
+#### ICUex
 
 ```sql
-SELECT name FROM pragma_module_list WHERE name='funcs';
-SELECT name, narg FROM funcs WHERE builtin=1 AND name='abs' AND narg=1;
+SELECT name FROM pragma_collation_list
+WHERE name IN ('UTF_CI', 'UTF_CI_AI') ORDER BY name;
+
+SELECT name, builtin, type, enc, narg, flags FROM pragma_function_list
+WHERE name IN ('str_casefold', 'str_normalize') ORDER BY name, narg;
 ```
 
-The first query returns `funcs`. The second reads the function registry through that virtual table and returns `abs|1`. With InfoSchema disabled, the first query returns no rows.
+Expected collations: `UTF_CI`, `UTF_CI_AI`.
 
-**PBLOB**
+| name | builtin | type | enc | narg | flags |
+|---|---:|---|---|---:|---:|
+| str_casefold | 0 | s | utf8 | 1 | 2099200 |
+| str_normalize | 0 | s | utf8 | 2 | 2099200 |
+
+#### InfoSchema
 
 ```sql
-SELECT * FROM pragma_function_list() WHERE name like 'pblob_%' ORDER BY name, narg;
+SELECT name FROM pragma_module_list
+WHERE name IN ('funcs', 'stats', 'tables') ORDER BY name;
 ```
 
-| name         | builtin | type | enc  | narg |   flags |
-| ------------ | ------: | ---- | ---- | ---: | ------: |
-| pblob_pack   |       0 | s    | utf8 |    1 | 2099200 |
-| pblob_pack   |       0 | s    | utf8 |    2 | 2099200 |
-| pblob_unpack |       0 | s    | utf8 |    1 | 2099200 |
+Expected modules for this probe: `funcs`, `stats`, `tables`. This checks registration, not the contents of the virtual tables.
 
-**ICUex**
+#### PBLOB
 
 ```sql
-SELECT name FROM pragma_collation_list() WHERE name like 'UTF_%' ORDER BY name;
+SELECT name, builtin, type, enc, narg, flags FROM pragma_function_list
+WHERE name IN ('pblob_pack', 'pblob_unpack') ORDER BY name, narg;
 ```
 
-| name      |
-| --------- |
-| UTF_CI    |
-| UTF_CI_AI |
+| name | builtin | type | enc | narg | flags |
+|---|---:|---|---|---:|---:|
+| pblob_pack | 0 | s | utf8 | 1 | 2099200 |
+| pblob_pack | 0 | s | utf8 | 2 | 2099200 |
+| pblob_unpack | 0 | s | utf8 | 1 | 2099200 |
+
+#### RegexpMatches
 
 ```sql
-SELECT * FROM pragma_function_list() WHERE name like 'str\_%' ESCAPE '\' ORDER BY name, narg;
+SELECT name, builtin, type, enc, narg, flags FROM pragma_function_list
+WHERE name IN ('regexp_matches', 'regexpi_matches') ORDER BY name, narg;
 ```
 
-| name          | builtin | type | enc  | narg |   flags |
-| ------------- | ------: | ---- | ---- | ---: | ------: |
-| str_casefold  |       0 | s    | utf8 |    1 | 2099200 |
-| str_normalize |       0 | s    | utf8 |    2 | 2099200 |
+| name | builtin | type | enc | narg | flags |
+|---|---:|---|---|---:|---:|
+| regexp_matches | 0 | s | utf8 | 2 | 2099200 |
+| regexpi_matches | 0 | s | utf8 | 2 | 2099200 |
 
-**RegexpMatches**
+### Functional SQL checks
 
-```sql
-SELECT * FROM pragma_function_list() WHERE name like 'regexp%\_%' ESCAPE '\' ORDER BY name, narg;
-```
+Run the query for each enabled project extension on a fresh connection:
 
-| name            | builtin | type | enc  | narg |   flags |
-| --------------- | ------: | ---- | ---- | ---: | ------: |
-| regexp_matches  |       0 | s    | utf8 |    2 | 2099200 |
-| regexpi_matches |       0 | s    | utf8 |    2 | 2099200 |
+| Extension | Query | Expected value |
+|---|---|---|
+| ICUex | `SELECT str_casefold('ABC');` | `abc` |
+| InfoSchema | `SELECT name FROM funcs WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
+| PBLOB | `SELECT typeof(pblob_pack('[1,2]'));` | `blob` |
+| RegexpMatches | `SELECT regexp_matches('[0-9]+', 'a12b3');` | `["12","3"]` |
 
 ### Adding a hook
 
 With `USE_EXTRAS=1` (the default), `:EXTRA_SRC_THIRD` calls each hook with no arguments after `out\build\tsrc` is ready and before SQLite is built. Hooks still run when `SQLITE_EXTRA=0`.
 
-1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. Use a harness path without spaces: the `for` loop's wildcard is unquoted.
+1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. The dispatcher quotes the hook path; SQLite’s `Makefile.msc` still requires a space-free build base.
 2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources; do not rely on the caller's current working directory.
 3. **Extend the build settings.** Append source paths to `EXTRA_SRC` and any compiler definitions to `OPT_XTRA`. Preserve entries from the stock stage and earlier hooks, and leave the updated variables in the caller's environment when the hook returns.
-4. **Arrange registration.** The shipped hooks update the generated dispatcher. When `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` adds `misc_ext_init.c` to `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`; otherwise, `:EXTRA_SRC_THIRD` does both after the hooks run.
+4. **Arrange registration.** Update the generated dispatcher for the extension’s initializer. `:EXTRA_SRC_STOCK` adds `misc_ext_init.c` and the `SQLITE_EXTRA_AUTOEXT` definition for a stock build. Otherwise `:EXTRA_SRC_THIRD` adds them after the hooks only when `EXTRA_SRC` is nonempty.
 
 A nonzero exit code from a hook stops the build before NMake compiles SQLite.
 
@@ -438,7 +493,9 @@ A nonzero exit code from a hook stops the build before NMake compiles SQLite.
    lib /def:"%BUILDDIR%\sqlite3.def" /out:"%BUILDDIR%\sqlite3.lib" /machine:%VSCMD_ARG_TGT_ARCH%
    ```
 
-The export list is not independently validated, and the temporary list is opened for append. After an interrupted run, do not assume the next `.def` is complete or free of stale entries. For a binary distribution, inspect the actual DLL with `dumpbin /exports out\bin\sqlite3.dll`, then link and run a client against the packaged import library for each target architecture you distribute.
+The export list is not independently validated, and the temporary list is opened for append. After an interrupted run, do not assume the next `.def` is complete or free of stale entries.
+
+**x86:** selecting the x86 toolchain and generating an import library with `/machine:x86` do not verify its exports. Even on a clean build the harness filter skips a symbol spelled `_sqlite3_open`, whereas [SQLite’s own export rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1872-L1876) accepts the leading underscore and removes it. Before distributing an x86 build, use `dumpbin /exports out\bin\sqlite3.dll` to check for the public name `sqlite3_open`, then link and run an **x86** client that calls it using the packaged import library and DLL. Use the same [client check](#harness-tests) for each target you distribute.
 
 ## Packaged artifacts
 
@@ -447,7 +504,7 @@ The export list is not independently validated, and the temporary list is opened
 | `sqlite3.exe`, `sqlite3.dll` | `out\bin` | Command-line shell and SQLite runtime |
 | `zlib1.dll` | `out\bin` | Collected when ZLIB is enabled and the file is present; the default `sqlite3.dll` links ZLIB statically. |
 | `icu*.dll` | `out\bin` | ICU runtime libraries when ICU is enabled. |
-| `sqlite3*.h` from `out\build` | `out\include` | Generated SQLite headers; project `src\*.h` files are not collected |
+| `sqlite3*.h` from `out\build` | `out\include` | Generated SQLite headers |
 | `sqlite3.def`, `sqlite3.lib` | `out\lib\import` | Export definition and import library for linking against `sqlite3.dll` |
 | `libsqlite3.lib` | `out\lib\static` | Static SQLite library, not the DLL import library |
 
@@ -457,8 +514,10 @@ The export list is not independently validated, and the temporary list is opened
 
 | How the client uses SQLite | Link-time input | Runtime consequence |
 |---|---|---|
-| Static linking | `out\lib\static\libsqlite3.lib` | SQLite's object code is part of the client. Optional dependencies such as ICU do not become static as a result. |
+| Static linking | `out\lib\static\libsqlite3.lib` plus the link inputs for the enabled dependencies (below) | SQLite's object code is part of the client. ICU remains a runtime dependency when enabled. |
 | DLL linking | `out\lib\import\sqlite3.lib` | The client needs the matching `sqlite3.dll` and its enabled runtime dependencies. The import library itself is not needed at runtime. |
+
+For a static client using the default build, also link `out\sqlite\compat\zlib\zlib.lib` and the ICU import libraries `icuuc.lib` and `icuin.lib` from `out\sqlite\compat\icu\lib64` (x64) or `out\sqlite\compat\icu\lib` (x86). These files are not copied to `out\lib\static`. Deploy the matching ICU runtime DLLs; there is no ZLIB DLL to deploy for default static ZLIB linkage. Omit the inputs for dependencies disabled in your build.
 
 ## Use and test custom SQLite from Conda Python
 
@@ -475,7 +534,7 @@ Conda Python’s standard-library `sqlite3` module normally loads the SQLite sha
 
 ### Use SQLite from Python in a Windows Conda environment
 
-On Windows, replace the DLL manually; the harness does not install it into Conda. For the default build, activate the Conda environment that supplied ICU and copy only `sqlite3.dll`: ZLIB is linked statically, and the matching ICU DLLs are already in `%CONDA_PREFIX%\Library\bin`.
+On Windows, replace the DLL manually; the harness does not install it into Conda. For the default build, activate the environment that supplied ICU. Run `dumpbin /dependents out\bin\sqlite3.dll` and check that the named ICU DLLs and their matching data DLL are still in `%CONDA_PREFIX%\Library\bin`. A Conda update can change the ICU version without refreshing the [staged copy](#conda-icu-staging). If they match, copy only `sqlite3.dll`; ZLIB is linked statically.
 
 1. From the harness directory, run `python tool\sqlite3_dll_path.py` to see which DLL Python’s `sqlite3` module loads. Continue only if it reports `%CONDA_PREFIX%\Library\bin\sqlite3.dll`.
 2. Close processes using that DLL. Rename the original to an unused backup name before copying the build, so the copy cannot overwrite a file hard-linked to Conda’s package cache:
@@ -484,11 +543,14 @@ On Windows, replace the DLL manually; the harness does not install it into Conda
    ren "%CONDA_PREFIX%\Library\bin\sqlite3.dll" sqlite3.dll.conda && copy "out\bin\sqlite3.dll" "%CONDA_PREFIX%\Library\bin\sqlite3.dll"
    ```
 
-3. Start a fresh Python process to use the replacement. With the default build, this ICUex check prints `abc`:
+3. Start a fresh Python process and check the loaded DLL again. If at least one extension source was selected, the dispatcher query should print `1`. Then run the SQL checks for the interfaces you need.
 
    ```cmd
-   python -c "import sqlite3; db = sqlite3.connect(':memory:'); print(db.execute('SELECT str_casefold(?)', ('ABC',)).fetchone()[0])"
+   python tool\sqlite3_dll_path.py
+   python -c "import sqlite3; db = sqlite3.connect(':memory:'); print(db.execute('SELECT sqlite_compileoption_used(?)', ('EXTRA_AUTOEXT',)).fetchone()[0]); db.close()"
    ```
+
+If the rename succeeded but the copy or Python import failed, close processes using the DLL. Move any failed replacement aside, then restore the original with `ren "%CONDA_PREFIX%\Library\bin\sqlite3.dll.conda" sqlite3.dll` (use the backup name you chose). Start a fresh Python process and recheck the loaded DLL.
 
 ### Linux: install a preset with the GCC harness
 
@@ -500,28 +562,32 @@ From the [Linux GCC harness](../GCC/README.md#use-the-build-from-conda-python) d
 
 The wrapper creates or reuses `./out/conda` (or `$OUT_DIR/conda` if overridden). It builds the selected preset, replaces the real file behind that environment’s `lib/libsqlite3.so.0`, and verifies with its own Python that the built library was loaded. It does not require prior Conda activation or use the caller’s `$CONDA_PREFIX` to choose its target.
 
-With the default output directory, run `./out/conda/bin/python` directly or activate the environment in Bash with `source ./out/conda_activate.sh` after the wrapper succeeds. To update a different existing Conda environment manually, move the real file behind its `lib/libsqlite3.so.0` aside as a backup and install the contents of `./out/lib/libsqlite3.so.0` at that same path. Leave the environment’s symlinks intact.
+With the default output directory, run `./out/conda/bin/python` directly. If bootstrap created the activation script, you can instead run `source ./out/conda_activate.sh` in Bash. For a different existing Conda environment, see [manual Linux installation](../GCC/README.md#use-a-different-existing-conda-environment).
 
 ### Test the SQL surface from Python
 
-Test the SQL interfaces on a new `sqlite3` connection in the target Python process. The default Windows build and Linux `full` preset make the enabled project extensions available without calling `load_extension()`. Save this check as `test_sqlite_surface.py` and run `python -m pytest -q test_sqlite_surface.py` with pytest installed in that environment.
+Use a fresh connection in the target interpreter. The Windows default build and Linux `full` preset register the shipped extensions without `load_extension()`. Save this as `test_sqlite_surface.py` and run `python -m pytest -q test_sqlite_surface.py` in the environment. For a smaller build, keep the cases for the extensions you enabled.
 
 ```python
 import sqlite3
 from contextlib import closing
 
+import pytest
 
-def test_sqlite_surface():
+
+@pytest.mark.parametrize(("sql", "params", "expected"), [
+    pytest.param("SELECT str_casefold(?)", ("ABC",), "abc", id="icuex"),
+    pytest.param("SELECT name FROM funcs WHERE builtin = 1 AND name = ? AND narg = 1",
+                 ("abs",), "abs", id="infoschema"),
+    pytest.param("SELECT typeof(pblob_pack(?))", ("[1,2]",), "blob", id="pblob"),
+    pytest.param("SELECT regexp_matches(?, ?)", ("[0-9]+", "a12b3"), '["12","3"]', id="regexpmatches"),
+])
+def test_sqlite_surface(sql, params, expected):
     with closing(sqlite3.connect(":memory:")) as db:
-        row = db.execute(
-            "SELECT str_casefold(?), typeof(pblob_pack(?)), regexp_matches(?, ?), "
-            "EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1)",
-            ("ABC", "[1,2]", "[0-9]+", "a12b3"),
-        ).fetchone()
-    assert row == ("abc", "blob", '["12","3"]', 1)
+        assert db.execute(sql, params).fetchone() == (expected,)
 ```
 
-A matching `sqlite3.sqlite_version` alone cannot distinguish two builds of the same release. For a smaller preset, test only the extensions you enabled; the [post-build registration queries](#post-build-registration-checks) also work through `db.execute()`.
+A matching `sqlite3.sqlite_version` cannot distinguish two builds of the same release. The [registration queries](#post-build-registration-checks) also work through `db.execute()`.
 
 For further details, refer to [SQLiteExtensionTemplate](https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md)
 
@@ -529,16 +595,16 @@ For further details, refer to [SQLiteExtensionTemplate](https://github.com/pchem
 
 ### What is reused?
 
-A cache hit, an extraction flag, and a validated installation skip different work:
+Downloads, archive extraction and ICU staging use different reuse rules:
 
 | Existing item (relative to the build base) | What it skips | What still happens |
 |---|---|---|
-| Target file under `out\cache\` (archive or extension C source) | Download; for `zlib.tar.gz`, also the latest-release lookup | The harness still runs preflight. A cache hit does not verify the bytes or invalidate later build products. |
-| `out\sqlite\Makefile.msc` | SQLite ZIP extraction | The extractor still requires the source archive and destination directory. Other extracted files are not checked. |
-| `out\sqlite\compat\zlib\win32\Makefile.msc` | ZLIB archive extraction | The archive is still required; the harness checks the staged directory layout separately. |
-| `out\sqlite\compat\zlib\zlib1.dll` | The ZLIB NMake build | Collection still attempts to copy the DLL if ZLIB is enabled. |
-| `out\sqlite\compat\FP16-master\` | FP16 extraction | With PBLOB enabled, the ZIP is still required and the headers are copied into `tsrc`. |
-| `out\sqlite\compat\icu\.icu-staged` | Copying a new ICU installation | With ICU enabled, preflight still checks the active prefix, and staging revalidates the files in the existing tree. The marker alone is not enough. |
+| Target file under `out\cache\` | Its download | Preflight still runs. A cache hit does not verify the file or invalidate existing build products. |
+| `out\sqlite\Makefile.msc` | SQLite extraction unless `out\sqlite.zip.part` exists | The source ZIP and destination are still required. |
+| `out\sqlite\compat\zlib\win32\Makefile.msc` | ZLIB extraction unless `out\sqlite\compat\zlib.tar.gz.part` exists | The source archive is still required. |
+| `out\sqlite\compat\zlib\zlib1.dll` | The driver’s explicit `ZLIBLIB=all` invocation | The upstream shell build can rebuild ZLIB; the collector copies the DLL only if it remains. |
+| `out\sqlite\compat\FP16-master\` | FP16 extraction unless `out\sqlite\compat\fp16_master.zip.part` exists | With PBLOB enabled, the ZIP is required and headers are copied into `tsrc`. |
+| `out\sqlite\compat\icu\.icu-staged` | Copying ICU from the active prefix | Preflight checks the prefix; staging revalidates the files already in the build tree. |
 
 ### Cleaning and rebuilding
 
@@ -547,8 +613,8 @@ A cache hit, an extraction flag, and a validated installation skip different wor
 | Situation | Action |
 |---|---|
 | You need to download a cached file again | Move the existing target file out of the cache, then rerun the build. |
-| SQLite extraction was interrupted | Move the incomplete `out\sqlite` tree aside and rerun with the cached ZIP. Otherwise an already extracted `Makefile.msc` will cause extraction to be skipped. The tree also contains staged dependencies. |
-| A final ICU or ZLIB tree fails validation | Move the affected `compat\icu` or `compat\zlib` tree aside. Do not manufacture the missing files. |
+| An archive extraction was interrupted | Leave the destination’s `<archive-name>.part` marker in place and rerun with the cached archive. Extraction is in place; if partial or conflicting trees prevent a retry, move the affected tree aside. For SQLite, `out\sqlite` also contains the staged dependencies. |
+| A staged ICU tree fails validation | Move `out\sqlite\compat\icu` aside, then rerun from the matching Conda prefix. Do not mix individual files from different installations. |
 | ICU staging stopped and left `icu.stage` | Inspect the staging directory and move it aside before retrying. Fresh ICU staging requires a new directory. |
 | You need a different architecture, feature configuration, dependency version or clean source snapshot | Start in a separate clean base. Replacing a cached archive alone does not invalidate an already completed extraction or rebuild its dependent artifacts. |
 
@@ -561,6 +627,7 @@ The default inputs are not pinned: a fresh cache can select a different SQLite s
 - The exact archives and extension C sources with their hashes; record the SQLite check-in, ZLIB release, and extension and FP16 commits.
 - The Conda ICU package version, build identifier and target architecture. ICU comes from the active prefix, not the download cache.
 - The MSVC toolset, target architecture and build switches, including any individual extension overrides.
+- The harness commit and any local changes to the driver, hooks or Tcl tools: those files determine how the cached inputs become the amalgamation.
 
 Reusing a cache avoids downloading different source bytes; it does not reproduce the toolchain or Conda environment.
 
@@ -576,15 +643,11 @@ From this `README.md`'s directory in a Windows MSVC developer prompt with Python
 python -m pytest tests
 ```
 
-Use these checks for different purposes:
-
 | What you want to verify | How to check it |
 |---|---|
-| Harness behavior | Run the pytest command above. The [cache tests](tests/test_download_cache.py) use a loopback HTTP server; the [staging tests](tests/test_dependency_staging.py) cover explicit extraction destinations, reuse of extracted files, ZLIB release handling and ICU set validation. |
-| Extension registration in the packaged shell | Run the [post-build SQL checks](#post-build-registration-checks) in `out\bin\sqlite3.exe`. These queries do not test a client linking against the packaged import library. |
-| DLL interface for a target architecture | Compile a client that calls `sqlite3_open()` with the packaged header (`out\include\sqlite3.h`), link it against `out\lib\import\sqlite3.lib`, and run it with the matching `out\bin\sqlite3.dll` and runtime dependencies. |
-
-**Preflight coverage limitation:** [test_msbuild_check.py](tests/test_msbuild_check.py) still asserts that the main script calls `msbuild_check.bat` and its fixture invokes that filename. The harness now calls [msbuild.bat](msbuild.bat); the assertion does not match and the fixture does not verify the current helper's activation, linker or ICU machine checks.
+| Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks and project-hook selection. No test in this suite substitutes for building and loading your target DLL. |
+| Per-connection SQL registration | Run the [post-build checks](#post-build-registration-checks) in the packaged shell or through the target Python interpreter. |
+| DLL interface for a target architecture | Compile a client that calls `sqlite3_open()` with `out\include\sqlite3.h`, link against `out\lib\import\sqlite3.lib`, and run it with the matching `out\bin\sqlite3.dll` and runtime dependencies. |
 
 ## Summary
 
@@ -592,5 +655,5 @@ Use the packaged build according to how your application consumes SQLite:
 
 - **Shell:** Start `out\bin\sqlite3.exe` and run the [registration checks](#post-build-registration-checks) for the extensions you selected.
 - **DLL client:** Compile with the headers in `out\include`, link against `out\lib\import\sqlite3.lib`, and deploy the matching `sqlite3.dll` and its runtime dependencies.
-- **Static client:** Link against `out\lib\static\libsqlite3.lib` to incorporate SQLite code directly into the client.
+- **Static client:** Link `out\lib\static\libsqlite3.lib` and the [link inputs for its enabled dependencies](#static-library-vs-import-library).
 - **Before distribution:** Check that the [required artifacts](#packaged-artifacts) were collected and test the interface the consumer will actually use.

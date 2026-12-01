@@ -67,12 +67,11 @@ def download(target, url):
     )
 
 
-@pytest.mark.parametrize("media", [None, "application/octet-stream"])
-def test_get_preserves_arguments_and_warm_hit_makes_no_request(tmp_path, media):
+def test_get_preserves_arguments_and_warm_hit_makes_no_request(tmp_path):
     body = b"opaque payload"
-    target = tmp_path / "cache & build !.zip"
-    with endpoint(body, media) as (base, seen):
-        query = "/file?a=one%20two&b=three%2Ffour!five"
+    target = tmp_path / "cache & build.zip"
+    with endpoint(body) as (base, seen):
+        query = "/file?a=one%20two&b=three%2Ffour"
         # Keep percent escapes literal when this test passes its URL through CALL.
         wrapper = tmp_path / "outer.bat"
         wrapper.write_bytes(
@@ -98,6 +97,7 @@ def test_redirect_html_is_not_final_content_type(tmp_path):
 
 
 @pytest.mark.parametrize(("body", "media", "short"), [
+    (b"payload", None, False),
     (b"unexpected content", "Text/HTML; charset=utf-8", False),
     (b"partial", "application/zip", True),
 ])

@@ -30,10 +30,11 @@
 ::     SQLITE_EXTRA
 ::     USE_EXTRAS
 ::
-::   Run from an initialized MSVC x86 or x64 developer command prompt.
+::   An x86 build requires an initialized x86 MSVC developer command prompt.
+::   The environment helper can discover and activate x64 Build Tools.
 ::
 :: DOCUMENTATION
-::   See sqlite_msbuild.md for the complete build-system documentation.
+::   See README.md for the complete build-system documentation.
 :: =============================================================================
 
 :: ============================================================================ DISPATCHTER BEGIN
@@ -259,18 +260,18 @@ set "TCLSH_CMD=%BUILDDIR%\jimsh0.exe"
 echo:
 echo %WARN% Project directories
 echo %INFO% --------------------------------------------------------------------
-echo %INFO% ROOT:            %PROJDIR%
-echo %INFO% OUTPUT:          %OUT%
-echo %INFO% TOOLS:           %TOOLDIR%
-echo %INFO% Downloads:       %CACHEDIR%
-echo %INFO% SQLite source:   %SQLITEDIR%
-echo %INFO% Extras:          %THIRDDIR%
-echo %INFO% Build:           %BUILDDIR%
-echo %INFO% SQLite tsrc:     %TSRC%
-echo %INFO% Includes:        %INCDIR%
-echo %INFO% Import library:  %LIBDIR_IMPORT%
-echo %INFO% Static library:  %LIBDIR_STATIC%
-echo %INFO% Build artifacts: %BINDIR%
+echo %INFO% ROOT:            "%PROJDIR%"
+echo %INFO% OUTPUT:          "%OUT%"
+echo %INFO% TOOLS:           "%TOOLDIR%"
+echo %INFO% Downloads:       "%CACHEDIR%"
+echo %INFO% SQLite source:   "%SQLITEDIR%"
+echo %INFO% Extras:          "%THIRDDIR%"
+echo %INFO% Build:           "%BUILDDIR%"
+echo %INFO% SQLite tsrc:     "%TSRC%"
+echo %INFO% Includes:        "%INCDIR%"
+echo %INFO% Import library:  "%LIBDIR_IMPORT%"
+echo %INFO% Static library:  "%LIBDIR_STATIC%"
+echo %INFO% Build artifacts: "%BINDIR%"
 echo %INFO% --------------------------------------------------------------------
 
 echo:
@@ -749,12 +750,12 @@ exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-for %%P in (%~dp0sqlite_ext_*) do (
-    echo %INFO% ========== Processing %%~P ==========
+for %%P in ("%~dp0sqlite_ext_*") do (
+    echo %INFO% ========== Processing "%%~P" ==========
     call "%%~P" || exit /b !ERRORLEVEL!
 )
 
-if not "%SQLITE_EXTRA%"=="1" (
+if not "%SQLITE_EXTRA%"=="1" if defined EXTRA_SRC (
     set OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit
     set EXTRA_SRC=%EXTRA_SRC% ""%TSRC%\misc_ext_init.c""
 )

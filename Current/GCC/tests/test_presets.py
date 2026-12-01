@@ -107,8 +107,10 @@ def check_connection(command, icu, stock, project, shell=False):
     pytest.param("full", {"SQLITE_ENABLE_PBLOB": "0"}, True, True, ALL_PROJECT - {"pblob"}, id="no-pblob"),
     pytest.param("full", {"SQLITE_ENABLE_REGEXPMATCHES": "0"}, True, True, ALL_PROJECT - {"regexpmatches"}, id="no-regexpmatches"),
     pytest.param("full", {"SQLITE_ENABLE_INFOSCHEMA": "0"}, True, True, ALL_PROJECT - {"infoschema"}, id="no-infoschema"),
-    pytest.param("full", {"SQLITE_EXTRA": "0"}, True, False, {"icuex", "pblob", "infoschema"}, id="project-only"),
-    pytest.param("bare", {"USE_EXTRAS": "1", "SQLITE_ENABLE_PBLOB": "0"}, False, False, {"infoschema"}, id="infoschema-only"),
+    pytest.param("full", {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "0"},
+                 True, False, {"icuex", "pblob", "infoschema"}, id="project-only"),
+    pytest.param("bare", {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0", "SQLITE_ENABLE_PBLOB": "0",
+                          "SQLITE_ENABLE_REGEXPMATCHES": "0"}, False, False, {"infoschema"}, id="infoschema-only"),
 ])
 def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, project):
     env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
@@ -137,12 +139,12 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
 
 def test_drop_in_hook(build_root, tmp_path):
     """Adding or removing a hook is sufficient to change a full build."""
-    harness = tmp_path / "harness"
+    harness = tmp_path / "harness with spaces"
     harness.mkdir()
     driver = harness / HARNESS.name
     shutil.copy2(HARNESS, driver)
     shutil.copytree(HARNESS.parent / "tool", harness / "tool")
-    (harness / "dropin.c").write_text("""
+    (harness / "dropin probe.c").write_text("""
 static void dropinProbe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
     sqlite3_result_int(ctx, 42);
 }
@@ -151,7 +153,7 @@ int sqlite3DropinInit(sqlite3 *db){
 }
 """)
     hook = harness / "sqlite_ext_dropin.sh"
-    hook.write_text('add_source "$base/dropin.c" DROPIN\n')
+    hook.write_text('add_source "$base/dropin probe.c" DROPIN\n')
     env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
     # A switch owned by an absent hook must have no effect on the driver.
     env.update(OUT_DIR=str(build_root), SQLITE_ENABLE_ICUEX="unused")

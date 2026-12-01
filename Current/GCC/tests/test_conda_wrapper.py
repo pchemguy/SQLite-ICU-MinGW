@@ -89,14 +89,25 @@ printf '%s' "$2" >> "$out/lib/libsqlite3.so.0"
     return root, original, run
 
 
+@pytest.mark.parametrize("name", ["bin", "build"])
+def test_wrapper_preserves_unmanaged_output(wrapper, name):
+    root, _, run = wrapper
+    directory = root / name
+    directory.mkdir()
+    keep = directory / "keep"
+    keep.write_text("not a build output")
+    result = run("--preset", "bare")
+    assert result.returncode != 0
+    assert keep.read_text() == "not a build output"
+    assert not (root / ".sqlite-gcc-root").exists()
+    assert not (root.parent / "events").exists()
+
+
 def test_cold_build_and_reuse(wrapper):
     root, original, run = wrapper
     cache = root / "cache"
     cache.mkdir()
     (cache / "keep").touch()
-    (root / "build").mkdir()
-    (root / "build/old").touch()
-    (root / "bin").symlink_to(cache, target_is_directory=True)
     stock = original.read_bytes()
     result = run("--preset", "bare-icu-ext")
     assert result.returncode == 0, result.stderr
@@ -105,9 +116,12 @@ def test_cold_build_and_reuse(wrapper):
     assert (root / "conda/lib/libsqlite3.so").resolve() == target
     assert not target.samefile(original)
     assert target.read_bytes() == stock + b"bare-icu-ext"
-    assert (cache / "keep").exists() and not (root / "build/old").exists()
     assert not (root / "conda.sh").exists()
+    (root / "build/old").touch()
+    (root / "bin").unlink()
+    (root / "bin").symlink_to(cache, target_is_directory=True)
     assert run().returncode == 0
+    assert (cache / "keep").exists() and not (root / "build/old").exists()
     assert (root.parent / "events").read_text().splitlines() == [
         "bootstrap", "build bare-icu-ext", "build full"]
     assert target.read_bytes() == stock + b"full" and original.read_bytes() == stock
@@ -123,15 +137,13 @@ def test_wrong_loaded_library_restores_original(wrapper):
 
 def test_bootstrap_and_build_failures(wrapper):
     root, original, run = wrapper
-    (root / "build").mkdir()
-    (root / "build/keep").touch()
     invalid = run("--preset", "unknown")
     assert invalid.returncode and "Unknown preset" in invalid.stderr
     assert not (root / ".sqlite-gcc-root").exists() and not (root.parent / "events").exists()
     assert not (root / "conda").exists()
     assert run("--preset", "bare", BOOT_STATUS="42").returncode == 42
-    assert (root / "build/keep").exists()
     assert (root / "conda/bin/python").is_file()
+    assert not (root / "build").exists()
     (root / "package/bin").mkdir(parents=True)
     (root / "bin").symlink_to("package/bin")
     assert run("--preset", "bare", BUILD_STATUS="73").returncode == 73

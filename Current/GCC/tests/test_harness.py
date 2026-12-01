@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +30,8 @@ class Handler(BaseHTTPRequestHandler):
         code = {"/partial": 206, "/missing": 404}.get(self.path, 200)
         body = b"source"
         self.send_response(code)
-        self.send_header("Content-Type", "TeXt/HTML ; charset=utf-8" if self.path == "/html" else "application/octet-stream")
+        if self.path != "/no-type":
+            self.send_header("Content-Type", "TeXt/HTML ; charset=utf-8" if self.path == "/html" else "application/octet-stream")
         self.send_header("Content-Length", str(len(body) + (3 if self.path == "/short" else 0)))
         self.end_headers()
         self.wfile.write(body)
@@ -52,7 +54,7 @@ def server():
         http.server_close()
 
 
-@pytest.mark.parametrize("bad", ["html", "partial", "missing", "short"])
+@pytest.mark.parametrize("bad", ["html", "partial", "missing", "short", "no-type"])
 def test_download_rejects_then_recovers(tmp_path, server, bad):
     url, calls = server
     target = tmp_path / "cache/input"
@@ -80,6 +82,19 @@ def test_archive_requires_complete_source_root(tmp_path):
     with ZipFile(archive, "a") as zipfile:
         zipfile.writestr("second/file", "data")
     assert shell(script, SOURCES, archive, tmp_path / "ambiguous").returncode
+
+
+def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
+    tclsh = shutil.which("tclsh")
+    if not tclsh:
+        pytest.skip("requires tclsh")
+    for name, module in [("two words.c", "Demo"), ("one.c", "One"), ("other.c", "Other")]:
+        (tmp_path / name).write_text(f"int sqlite3{module}Init(sqlite3 *db){{return 0;}}\n")
+    subprocess.run([tclsh, BASE / "tool/patch_sqlite_misc_autoext.tcl", "two words.c", "one.c other.c"],
+                   cwd=tmp_path, check=True)
+    dispatcher = (tmp_path / "misc_ext_init.c").read_text()
+    for module in ("Demo", "One", "Other"):
+        assert f"rc = sqlite3{module}Init(db);" in dispatcher
 
 
 @pytest.mark.parametrize(("manager", "packages"), [
@@ -119,6 +134,8 @@ fi
     ([], {"SQLITE_ENABLE_INFOSCHEMA": "invalid"}, "SQLITE_ENABLE_INFOSCHEMA must be 0 or 1"),
     ([], {"USE_ICU": "0", "SQLITE_ENABLE_ICUEX": "1"}, "ICUex requires"),
     ([], {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "1"}, "RegexpMatches requires"),
+    (["--preset", "bare"], {"USE_EXTRAS": "1"}, "ICUex requires"),
+    (["--preset", "bare"], {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0"}, "RegexpMatches requires"),
 ])
 def test_invalid_configuration_precedes_download(tmp_path, arguments, settings, reason):
     root = tmp_path / "out"

@@ -1,77 +1,46 @@
-This project explores the building process of the SQLite library and the SQLiteODBC driver on Windows with two toolchains: Microsoft Visual C++ Build Tools (MSVC) and MSYS2/MinGW. The particular focus is on the SQLite-specific building workflow and customizing/extending the building process. The project provides several scripts producing custom builds of the SQLite library and the SQLiteODBC driver. These builds incorporate extended SQLite-related functionality, and the scripts can be used as templates and further tailored to specific needs.
+# Custom SQLite builds for Windows and Linux
 
-### Current SQLite build harnesses
+This repository contains build harnesses for compiling extensions into SQLite itself and distributing the resulting shell, headers and libraries. It also contains separate Windows workflows for MSYS2/MinGW, SQLCipher and SQLiteODBC.
 
-Both harnesses build the SQLite CLI and libraries with presets for ICU, stock SQLite modules, and the ICUex, PBLOB and RegexpMatches project extensions.
+## Current SQLite build harnesses
 
-| Directory and build guide | Workflow |
-| --- | --- |
-| [./Current/GCC](./Current/GCC/README.md) | Bash and GCC on Linux build shared and static libraries using system ICU and zlib when selected. The optional Conda wrapper installs the custom library and verifies it from Python. |
-| [./Current/MSVC](./Current/MSVC/README.md) | Run the CMD harness from an x86 or x64 MSVC Native Tools Command Prompt to build the DLL, import library and static library. The default build uses ICU from the active Conda environment and builds or reuses zlib. |
+| Platform and build guide | Build from the guide’s directory | What it produces |
+|---|---|---|
+| [Windows: MSVC](Current/MSVC/README.md) | `sqlite_msbuild.bat` in CMD with Visual Studio C++ Build Tools and a matching Conda ICU environment for the default build | `sqlite3.exe`, `sqlite3.dll`, its import library, a static library and headers. ICU comes from Conda; the default SQLite DLL links ZLIB statically. |
+| [Linux: GCC](Current/GCC/README.md) | `./sqlite_build.sh` in Bash; the default build uses system ICU and zlib development packages | `sqlite3`, shared and static libraries, headers and a relocatable `sqlite3.pc`. |
 
-### Windows features
+Both harnesses can build upstream SQLite with or without ICU, stock `ext/misc` modules and project extensions. The default enables all three groups. The drivers discover project hooks beside the build script; each selected extension is compiled into the amalgamation and registered on new connections without `.load`.
 
-  - **ICU enabled builds**  
-    SQLite does not support insensitive string operations of non-Latin characters, which is essential for user-oriented applications. Instead, the ICU extension enables this functionality. ICU is disabled by default, and no ICU-enabled binaries are available from the official website. Enabling the ICU extension on Windows is not a straightforward process, but I could not find any adequate building/usage instruction on the Internet, so I am sharing my recipe.
-  - **STDCALL x32 build (MSVC script)**  
-    VBA can access the SQLite library directly, but x32 VBA on Windows can only call STDCALL routines. The official SQLite binaries follow the CDECL calling convention and cannot be accessed from VBA-x32 directly. While building an STDCALL version using the MSYS2/MinGW toolset proved to be problematic, the MSVC toolset turned out to be more friendly in this aspect.
-  - **Integrated extensions enabled by default**  
-    Loadable extensions implement a large portion of SQLite functionality. The SQLite amalgamation incorporates mature extensions but disables most of them by default. Conversely, all scripts provided by this project enable integrated extensions by default.
-  - **Extra extensions integrated with the core**  
-    SQLite includes a set of extensions providing less widely used features as dynamically loadable modules, while their source is not part of the amalgamation source. I have selected a few of them for further evaluation and integrated the selected extensions into a custom amalgamation, avoiding the need to load them individually and learning the SQLite building process while doing so. Presently, the following sqlite/ext/misc extensions have been integrated: *csv, fileio, normalize, regexp, series, sha, shathree, sqlar, uint, uuid, and zipfile*.
-  - **SQLiteODBC driver embedding current SQLite release with all features enabled**  
-    The SQLiteODBC driver has not been updated for a while, and it embeds an outdated SQLite release with many features disabled by default. The scripts provided by this project build a custom version of the SQLiteODBC driver with the current SQLite release and all integrated SQLite extensions enabled.
-  - **Dependencies together with SQLite binaries**  
-    Three SQLite extensions, ICU and Zipfile/SQLAR, require external dependencies (ICU and Zlib). Since I have encountered problems with static linking of Zlib, I linked both ICU and Zlib dynamically. The building scripts, in turn, copy the Zlib and ICU dependencies as necessary into the folder containing built SQLite binaries.
-  - **MSVC Build Tools and MSYS2/MinGW shell scripts**  
+| Project extension | SQL interface |
+|---|---|
+| [ICUex](https://github.com/pchemguy/SQLiteICUex) | Unicode case folding, normalization and collations. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | Read-only virtual tables for SQLite metadata. |
+| [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | Pack numeric JSON arrays as floating-point BLOBs and unpack them. |
+| [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | Return successive regular-expression matches as a JSON array. |
 
-### Windows usage
+For a smaller build, see the [MSVC launchers](Current/MSVC/README.md#presets) or [GCC presets and switches](Current/GCC/README.md#presets-and-switches). To use the library with Python’s `sqlite3`, see [Windows Conda DLL replacement](Current/MSVC/README.md#use-sqlite-from-python-in-a-windows-conda-environment) or the [Linux Conda wrapper](Current/GCC/README.md#use-the-build-from-conda-python).
 
-**N.B.: these scripts are from the *Current* folder! Do not use scripts from MinGW/MSVC folders (these are dev folders)!**
+## Windows features
 
+The following workflows have their own targets and switches; they are not presets of either harness above.
 
-Build x32-STDCALL SQLite DLL with all standard and extra feature enabled:
+- [SQLite with MSYS2/MinGW](Current/SQLiteMinGW/): Build the DLL or shell, select additional SQLite modules and optionally include LibShell. The script collects the enabled ICU and zlib runtime DLLs from the MinGW environment.
+- [SQLiteODBC](Current/SQLiteODBC/): Build the Windows ODBC driver with a replacement SQLite amalgamation in an x86 or x64 MinGW shell. This workflow builds the driver, not the standalone SQLite DLL and shell.
+- [SQLCipher](Current/SQLCipher/): MSVC build scripts for the OpenSSL-backed SQLCipher library.
+- [MSVC development examples](MSVC/) and [MinGW development examples](MinGW/): Toolchain-specific experiments, including an [MSVC x86 STDCALL build](MSVC/sqlite_MSVC_Cpp_Build_Tools.bat) for callers such as 32-bit VBA. An x86 build of the current MSVC harness is not a request for the STDCALL calling convention.
 
-```batch
-MSVC-x32 Path-to-script> sqlite_MSVC_Cpp_Build_Tools.ext.bat dll
-```
+## Windows usage
 
----
-
-Build x64 SQLite DLL and SQLite shell (extra features must be disabled when building the shell):
+For the MSVC shell and libraries, start with the [MSVC build instructions](Current/MSVC/README.md#run-a-build). For **MSYS2/MinGW**, run the following from [`Current/SQLiteMinGW`](Current/SQLiteMinGW/) in the MinGW shell for the desired architecture. Choose the command for your build:
 
 ```bash
-MinGW-x64 Path-to-script> WITH_EXTRA_EXT=0 ./sqlite3.ref.MinGW.Proxy.ext.sh dll sqlite3.exe
+# DLL and CLI without the extra modules
+WITH_EXTRA_EXT=0 bash sqlite3.ref.MinGW.Proxy.ext.sh dll sqlite3.exe
+
+# DLL with LibShell
+USE_LIBSHELL=1 bash sqlite3.ref.MinGW.Proxy.ext.sh dll
 ```
 
-or
+For the ODBC driver, run `bash mingw-build.sh` from its [Build Scripts directory](Current/SQLiteODBC/Build%20Scripts/) in the matching MinGW shell.
 
-```batch
-MSVC-x64 Path-to-script> set WITH_EXTRA_EXT=0 && sqlite_MSVC_Cpp_Build_Tools.ext.bat dll sqlite3.exe
-```
-
----
-
-Build SQLite with LibShell feature:
-
-```bash
-MinGW-x64 Path-to-script> USE_LIBSHELL=1 ./sqlite3.ref.MinGW.Proxy.ext.sh dll
-```
-
-or
-
-```batch
-MSVC-x32 Path-to-script> set USE_LIBSHELL=1 && sqlite_MSVC_Cpp_Build_Tools.ext.bat libshell
-```
-
----
-
-Build SQLiteODBC driver (not configurable):
-
-```batch
-MinGW-x32 Path-to-script> ./mingw-build.sh
-rem OR
-MinGW-x64 Path-to-script> ./mingw-build.sh
-```
-
-Further information is available from a GitHub [pages site](https://pchemguy.github.io/SQLite-ICU-MinGW/).
+See the [development-environment scripts](DevEnvScripts/README.md) for Windows toolchain setup and the [project site](https://pchemguy.github.io/SQLite-ICU-MinGW/) for background on the Windows builds.
