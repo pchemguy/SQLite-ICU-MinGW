@@ -159,7 +159,16 @@ The main script's directory is `PROJDIR`. It searches `tool\`, `tools\` and `ext
 | Project extension sources | Each enabled shipped hook fetches its C source from the extension repository’s `main` branch. | `out\cache\<repository>\src\<name>.c` |
 | FP16 (PBLOB only) | Fetch the [FP16](https://github.com/Maratyszcza/FP16) `master` archive. | `out\cache\fp16_master.zip` |
 
-An existing target file is reused without contacting the server or checking its contents. There is no automatic refresh, checksum verification, ETag check or version comparison. See [Reproducing a build](#reproducing-a-build) for what to retain.
+#### `download_file.bat` walkthrough
+
+The driver and project hooks call [`download_file.bat`](download_file.bat) with three required arguments: `"NAME" "TARGET" "URL"`. `NAME` labels console messages. The helper resolves `TARGET` to a full path; its parent directory must already exist.
+
+1. **Check the cache.** If `TARGET` is a file, reuse it as-is without contacting the server. A directory at `TARGET` is an error. A leftover `<target>.part` is not a cache hit.
+2. **Fetch on a miss.** Remove the old `<target>.log` if present, then issue a GET with `curl.exe` (no separate HEAD request). Curl follows redirects and retries transient failures up to three times. It writes the body to `<target>.part` and the response headers to `<target>.log`.
+3. **Check the final response.** After curl succeeds, `:PARSE_HEADERS` reads the log. Each HTTP status line resets the saved content type, so an earlier redirect cannot supply it. The final response must have status `200` and a nonempty `Content-Type` other than `text/html` (case-insensitive, ignoring parameters). The helper does not inspect the payload or any archive members.
+4. **Publish or fail.** Only after validation does the helper rename `<target>.part` to `TARGET`. A failed transfer or rejected response leaves the cache target unpublished. On exit, the helper attempts to remove any leftover partial file. It returns `0` for a cache hit or completed download, and `1` on error, including a failed rename or cleanup.
+
+There is no automatic refresh, checksum verification, ETag check or version comparison. To fetch a file again, move its cache entry aside. See [Reproducing a build](#reproducing-a-build) for what to retain.
 
 #### Network access
 
@@ -167,9 +176,7 @@ A cold build uses `sqlite.org` for SQLite, `zlib.net` for ZLIB if selected, `raw
 
 #### Download validation and logs
 
-[`download_file.bat`](download_file.bat) takes `"NAME" "TARGET" "URL"`. On a miss it follows redirects, retries the GET and writes to `<target>.part`. Before publishing the file, it requires a successful curl exit, a final HTTP status of `200`, and a nonempty `Content-Type` other than `text/html`. The comparison ignores case and media-type parameters. This checks response headers, not the payload format. A partial download is not a cache hit.
-
-Curl progress and errors go to the console. The response headers for all redirects are written to `<target>.log` (for example, `out\cache\sqlite.zip.log` and `out\cache\zlib.tar.gz.log`); the helper reports the final status and type on the console.
+To diagnose a rejected response, inspect the header log beside the target (for example, `out\cache\sqlite.zip.log` or `out\cache\zlib.tar.gz.log`). It contains the redirect chain and final response headers. Curl progress and errors go to the console, along with the helper’s validation result.
 
 The harness removes old `out\stdout.log` and `out\stderr.log` during setup; neither is a general build transcript.
 
