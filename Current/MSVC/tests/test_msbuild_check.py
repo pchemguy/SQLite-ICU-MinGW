@@ -80,6 +80,14 @@ def test_missing_vcinstalldir(preflight):
     assert "VCINSTALLDIR is not set" in result.stdout
 
 
+def test_vcinstalldir_with_cmd_punctuation(preflight, tmp_path):
+    directory = tmp_path / "VC (x86) & tools"
+    directory.mkdir()
+    result = preflight(VCINSTALLDIR=str(directory))
+    assert result.returncode == 0, result.stdout
+    assert str(directory) in result.stdout
+
+
 def test_icu_machine(preflight, tmp_path):
     dumpbin = shutil.which("dumpbin.exe")
     if not dumpbin:

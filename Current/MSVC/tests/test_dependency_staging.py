@@ -37,16 +37,16 @@ def stage(tmp_path):
 
 def test_extract_relative_paths_without_changing_cwd(tmp_path):
     with zipfile.ZipFile(tmp_path / "input.zip", "w") as z:
-        z.writestr("inside", "ok")
+        z.writestr("parts & tools-1.0/inside", "ok")
     (tmp_path / "some dir").mkdir()
     driver = tmp_path / "check.bat"
     driver.write_text(f'@echo off\nset "BEFORE=%CD%"\nset "TAR="\ncall "{STOCK / "extract_archive.bat"}" '
-                      '"test" "some dir\\inside" "input.zip" "some dir" || exit /b 1\n'
+                      '"test" "some dir\\parts & tools\\inside" "input.zip" "some dir" || exit /b 1\n'
                       'if not "%CD%"=="%BEFORE%" exit /b 2\n')
     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", driver.name], cwd=tmp_path)
     assert result.returncode == 0
-    assert (tmp_path / "some dir/inside").read_text() == "ok"
-    assert not (tmp_path / "inside").exists()
+    assert (tmp_path / "some dir/parts & tools/inside").read_text() == "ok"
+    assert not (tmp_path / "parts & tools-1.0").exists()
 
 
 def test_tar_rejects_a_file_as_destination(tmp_path):

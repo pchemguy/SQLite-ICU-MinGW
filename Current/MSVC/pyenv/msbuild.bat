@@ -221,7 +221,7 @@ set "WIDTH=15"
 set "TOOL_LABEL=VCINSTALLDIR=%PAD10%%PAD10%%PAD10%%PAD10%"
 set "TOOL_LABEL=!TOOL_LABEL:~0,%WIDTH%!"
 if exist "%VCINSTALLDIR%" (
-    echo %INFO% %TOOL_LABEL% %VCINSTALLDIR%
+    echo %INFO% %TOOL_LABEL% "%VCINSTALLDIR%"
 ) else (
     echo %ERROR% VCINSTALLDIR is not set.
     set "EXIT_STATUS=1"
@@ -305,7 +305,7 @@ for /f "usebackq delims=" %%I in (`where "%TOOL%" 2^>nul`) do (
     )
 )
 if defined CLIPATH (
-    echo %INFO% %TOOL_LABEL% %CLIPATH%
+    echo %INFO% %TOOL_LABEL% "%CLIPATH%"
 ) else (
     echo %LEVEL% %TOOL_LABEL% is not found.
     set "_EXIT_STATUS=1"

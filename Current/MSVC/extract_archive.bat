@@ -61,7 +61,7 @@ if exist "%DST%/%FLAG%" if not exist "%XSTARTED%" (
 if not defined TAR set "TAR=%SystemRoot%\System32\tar.exe"
 if not exist "%TAR%" (
     set "EXIT_STATUS=1"
-    echo %ERROR% Tar not found: %TAR%.
+    echo %ERROR% Tar not found: "%TAR%".
     goto :EXTRACT_EXIT
 )
 
@@ -224,7 +224,7 @@ set "_EXIT_STATUS=0"
 
 set "FLAG_LEAD="
 set "FLAG_TAIL="
-for /f "usebackq tokens=1,* delims=/" %%P in ('%FLAG%') do (
+for /f "tokens=1,* delims=/" %%P in ("%FLAG%") do (
     set "FLAG_LEAD=%%~P"
     set "FLAG_TAIL=%%~Q"
 )

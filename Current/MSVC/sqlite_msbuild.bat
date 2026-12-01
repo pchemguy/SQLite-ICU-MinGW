@@ -260,18 +260,18 @@ set "TCLSH_CMD=%BUILDDIR%\jimsh0.exe"
 echo:
 echo %WARN% Project directories
 echo %INFO% --------------------------------------------------------------------
-echo %INFO% ROOT:            %PROJDIR%
-echo %INFO% OUTPUT:          %OUT%
-echo %INFO% TOOLS:           %TOOLDIR%
-echo %INFO% Downloads:       %CACHEDIR%
-echo %INFO% SQLite source:   %SQLITEDIR%
-echo %INFO% Extras:          %THIRDDIR%
-echo %INFO% Build:           %BUILDDIR%
-echo %INFO% SQLite tsrc:     %TSRC%
-echo %INFO% Includes:        %INCDIR%
-echo %INFO% Import library:  %LIBDIR_IMPORT%
-echo %INFO% Static library:  %LIBDIR_STATIC%
-echo %INFO% Build artifacts: %BINDIR%
+echo %INFO% ROOT:            "%PROJDIR%"
+echo %INFO% OUTPUT:          "%OUT%"
+echo %INFO% TOOLS:           "%TOOLDIR%"
+echo %INFO% Downloads:       "%CACHEDIR%"
+echo %INFO% SQLite source:   "%SQLITEDIR%"
+echo %INFO% Extras:          "%THIRDDIR%"
+echo %INFO% Build:           "%BUILDDIR%"
+echo %INFO% SQLite tsrc:     "%TSRC%"
+echo %INFO% Includes:        "%INCDIR%"
+echo %INFO% Import library:  "%LIBDIR_IMPORT%"
+echo %INFO% Static library:  "%LIBDIR_STATIC%"
+echo %INFO% Build artifacts: "%BINDIR%"
 echo %INFO% --------------------------------------------------------------------
 
 echo:
@@ -750,8 +750,8 @@ exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-for %%P in (%~dp0sqlite_ext_*) do (
-    echo %INFO% ========== Processing %%~P ==========
+for %%P in ("%~dp0sqlite_ext_*") do (
+    echo %INFO% ========== Processing "%%~P" ==========
     call "%%~P" || exit /b !ERRORLEVEL!
 )
 
