@@ -182,12 +182,21 @@ The harness removes old `out\stdout.log` and `out\stderr.log` during setup; neit
 
 ### `extract_archive.bat` walkthrough
 
-[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected path under `DST` of a file or directory from the archive; it is not the interruption marker.
+[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected on-disk path under `DST` of a file or directory from the archive, not the interruption marker. When a distribution ships inside a version-suffixed top-level directory, the caller supplies the unversioned directory name in `FLAG` without having to know the release version.
 
 1. **Check for reuse.** The archive file (`SRC`) and destination directory (`DST`) must exist, even on a rerun. If `FLAG` exists and `DST\<archive-name>.part` does not, return success without invoking tar. If the marker exists, retry even if `FLAG` is already present.
-2. **Find the member.** Create or reuse the marker, then use Windows `tar -tf` to list matching archive paths in it. The pattern is the path of `FLAG` relative to `DST`, with `*` appended to the first component to allow a version suffix. No match is an error. Use an archive with one matching top-level entry: the wildcard neither validates a version nor rejects ambiguous matches.
-3. **Extract in place.** Extract the whole archive directly into `DST` and check that the matched member exists on disk. If its top-level name differs from the name in `FLAG`, move the extracted entry to the expected name. Keep that destination clear of conflicting entries.
+2. **Find the container name.** Take the path of `FLAG` relative to `DST`, append `*` to its first component only, and pass that glob to Windows `tar -tf`. The helper creates or reuses the interruption marker to hold the listing. The matched path reveals the actual top-level directory name, including any version suffix. No match is an error. Use an archive with one matching root: the glob neither validates a version nor rejects ambiguous matches.
+3. **Extract, then strip the suffix.** Extract the whole archive into `DST` and check that the listed member exists on disk. If the container name differs from the one in `FLAG`, rename the extracted directory to the expected name. If the names already match, no rename is needed. Keep the destination clear of conflicting entries.
 4. **Finish or retry.** Verify that `FLAG` exists at its final path, then remove the marker. A failed probe or extraction returns a nonzero status and leaves the marker for the next run; files already extracted are not rolled back. Unlike the downloader’s `.part` file, the extraction marker does not hold archive data.
+
+**ZLIB example.** Here `DST` is `out\sqlite\compat`, and the tar command is shown from the build base.
+
+| Step | Path or operation |
+|---|---|
+| On-disk flag supplied by the caller | `out\sqlite\compat\zlib\win32\Makefile.msc` |
+| List the archive using the derived glob | `tar -tf "out\cache\zlib.tar.gz" "zlib*/win32/Makefile.msc"` |
+| Example member reported by tar | `zlib-1.3.1/win32/Makefile.msc` |
+| Rename after extraction | Rename `zlib-1.3.1` to `zlib` under `DST`. The makefile is now at the supplied flag path. |
 
 ### SQLite extraction
 
