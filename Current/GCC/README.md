@@ -1,110 +1,54 @@
 # Building SQLite with GCC on Linux
 
-`./sqlite_build.sh` builds the SQLite CLI and shared and static libraries on Linux. `./sqlite_build_conda.sh` installs the selected build into a local Conda Python environment. The `./sqlite_ext_*.sh` hooks register project extensions, `./tool/` contains build helpers and the Conda bootstrap, and `./tests/` verifies the builds.
+## Overview
 
-The default build includes upstream ICU support, 15 stock SQLite modules, and the ICUex, InfoSchema, PBLOB and RegexpMatches project extensions. Applications get the selected extensions on each new SQLite connection.
+- [`sqlite_build.sh`](./sqlite_build.sh) builds the Linux CLI, shared and static libraries, headers and pkg-config file with Bash, GCC and SQLite’s build system. Python is not required for this build.
+- The default `full` preset includes upstream ICU, the stock SQLite modules and all enabled [project extension hooks](#project-extension-hooks). Selected extensions are built into the amalgamation and registered on each new connection; applications do not need to load them separately.
+- [`sqlite_build_conda.sh`](./sqlite_build_conda.sh) builds a preset, installs the resulting shared library in a local Conda prefix and verifies it from that prefix’s Python.
 
 ## Build
 
-The build requires Bash, GCC, GNU Make, binutils, `flock` and standard GNU utilities. Fetching and extracting sources uses `curl` and `unzip`. The harness uses `tclsh` if available or builds SQLite's bundled Jim interpreter. The ordinary build runs without Python.
+The driver requires Bash, GCC, GNU Make, binutils, `flock`, and standard GNU utilities. Downloads and extraction use `curl` and `unzip`. Source preparation uses system `tclsh` when available or builds SQLite’s bundled Jim interpreter. The default build needs ICU and zlib development packages; on APT or DNF systems the driver attempts to [install missing dependencies](#system-dependencies).
+
+Run the following from the directory containing the driver. The commands use the default output path.
 
 ```bash
 ./sqlite_build.sh
-./out/bin/sqlite3 :memory: "SELECT str_casefold('ABC'), typeof(pblob_pack('[1,2]')), regexp_matches('[0-9]+','a12b3'), EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1);"
+./out/bin/sqlite3 -batch -init /dev/null :memory: "SELECT sqlite_compileoption_used('EXTRA_AUTOEXT') AS dispatcher;"
 ```
 
-The full build returns `abc|blob|["12","3"]|1`. The last column checks the current connection's function registry through InfoSchema's `funcs` virtual table. The script resolves its paths from its own directory and can be invoked from another working directory.
+The default build prints `1`. The query checks the compile option, not individual registrations; see [Verification](#verification) for those.
 
-### Use the build from Conda Python
-
-Run the wrapper with the SQLite preset you want. The default is `full`, which enables the project hooks. The bundled Conda bootstrap supports glibc-based x86-64 and AArch64 Linux. Choose a writable output path without whitespace. [Presets and switches](#presets-and-switches)
-
-```bash
-./sqlite_build_conda.sh --preset full
-```
-
-The wrapper checks for an executable `./out/conda/bin/python`. On first setup the bootstrap downloads Micromamba, creates the environment from `./tool/conda_env/Anaconda_bootstrap.yml`, installs the project packages from `./tool/conda_env/Anaconda.yml`, and generates `./out/conda_activate.sh`. Later runs reuse that environment. [Bootstrap files](./tool/conda_env/)
-
-Each run removes `./out/bin` and `./out/build`, reuses the cached sources, and passes the preset to `./sqlite_build.sh`. It then atomically replaces the file behind `./out/conda/lib/libsqlite3.so.0`, preserving Conda's library symlinks and cached package.
-
-The wrapper starts `./out/conda/bin/python` in isolated mode, opens a SQLite connection, and uses the process's memory mappings to identify the loaded library. It compares that file byte for byte with `./out/lib/libsqlite3.so.0`. On success it prints the interpreter, the loaded library path, and SQLite's runtime version and source ID. The library filename can still carry Conda's original version. If verification fails, the wrapper restores the previous library.
-
-#### Run Python and check the extensions
-
-For scripts and tests, invoke the environment's Python directly. This query exercises the shipped project extensions on one connection after a `full` build.
-
-```bash
-./out/conda/bin/python -I - <<'PY'
-import sqlite3
-
-with sqlite3.connect(":memory:") as db:
-    row = db.execute("""
-        SELECT str_casefold('ABC'),
-               typeof(pblob_pack('[1,2]')),
-               regexp_matches('[0-9]+', 'a12b3'),
-               EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1)
-    """).fetchone()
-    print(row)
-PY
-```
-
-The expected result is `('abc', 'blob', '["12","3"]', 1)`.
-
-For interactive work, source the generated launcher in each new Bash shell. This prints the active interpreter and its SQLite version.
-
-```bash
-source ./out/conda_activate.sh
-python -c 'import sqlite3, sys; print(sys.executable, sqlite3.sqlite_version)'
-conda deactivate
-```
-
-#### Switch presets or keep separate environments
-
-Rerun the wrapper with a different `--preset` to replace SQLite in the same environment. Start a fresh Python process to load the replacement. If a Conda package update reinstalls its own `libsqlite`, rerun the wrapper with your chosen preset.
-
-To keep a separate `bare` environment, set `OUT_DIR=./out-bare`. Use its interpreter directly or source `./out-bare/conda_activate.sh`.
-
-```bash
-OUT_DIR=./out-bare ./sqlite_build_conda.sh --preset bare
-./out-bare/conda/bin/python -c 'import sqlite3; print(sqlite3.sqlite_version)'
-```
+Choose a **dedicated, writable output root without spaces**. By default it is `out/` beside the script, regardless of the caller’s directory. A relative `OUT_DIR` is resolved from the **caller’s** working directory. When the harness itself is in a directory with spaces, use an absolute, space-free `OUT_DIR`.
 
 ### Presets and switches
 
-| `--preset` | Upstream ICU | Stock modules | Project extensions | Required system development packages |
+| `--preset` | Upstream ICU | Stock modules | Project hooks | Required development packages beyond the toolchain |
 |---|---|---|---|---|
 | `bare` | Off | Off | Off | None |
 | `bare-icu` | On | Off | Off | ICU |
-| `bare-icu-ext` | On | All 15 | Off | ICU, zlib |
-| `full` (default) | On | All 15 | All enabled project hooks | ICU, zlib |
+| `bare-icu-ext` | On | On | Off | ICU, zlib |
+| `full` (default) | On | On | On | ICU, zlib |
 
-`./sqlite_build.sh --check-preset NAME` checks a preset name without starting a build. Environment switches accept `0` or `1` and override the preset.
+`./sqlite_build.sh --check-preset NAME` validates the name without starting a build. Environment switches accept `0` or `1` and override preset defaults.
 
 | Variable | Effect |
 |---|---|
-| `USE_ICU` | Enable SQLite's upstream ICU functions and ICU collations. |
-| `SQLITE_EXTRA` | Build the 15 stock modules. The compression and SQL archive modules require zlib. |
-| `USE_EXTRAS` | Enable the project hooks. Setting this to `0` skips all project downloads. |
-| `SQLITE_ENABLE_ICUEX` | Select ICUex. Defaults to `USE_ICU` and requires ICU. |
-| `SQLITE_ENABLE_INFOSCHEMA` | Select InfoSchema. Defaults to `1` when project hooks run. Its virtual tables use SQLite's own metadata interfaces. |
-| `SQLITE_ENABLE_PBLOB` | Select PBLOB. Defaults to `1` when project hooks run and fetches the FP16 headers. |
-| `SQLITE_ENABLE_REGEXPMATCHES` | Select RegexpMatches. Defaults to `SQLITE_EXTRA` and requires the stock regular expression module. |
+| `USE_ICU` | Enable upstream SQLite ICU functions and ICU collations. |
+| `SQLITE_EXTRA` | Integrate the stock `ext/misc` modules. The compression and SQL archive modules require zlib. |
+| `USE_EXTRAS` | Run the project hooks. Setting it to `0` skips all project downloads without disabling stock modules. |
+
+Each shipped project hook defaults on when `USE_EXTRAS=1`. Set its individual switch to `0` to omit it. If you turn off a prerequisite, explicitly turn off the hook that requires it; the driver does not silently change your selection.
 
 ```bash
+# Keep a bare distribution alongside the default one.
 OUT_DIR=./out-bare ./sqlite_build.sh --preset bare
-SQLITE_ENABLE_PBLOB=0 ./sqlite_build.sh --preset full
-SQLITE_ENABLE_INFOSCHEMA=0 ./sqlite_build.sh --preset full
-SQLITE_EXTRA=0 ./sqlite_build.sh --preset full
+
+# Build project extensions without the stock modules or their regex engine.
+SQLITE_EXTRA=0 SQLITE_ENABLE_REGEXPMATCHES=0 ./sqlite_build.sh --preset full
 ```
 
-The last command builds ICUex, InfoSchema and PBLOB without the stock set. For InfoSchema alone, start from `bare`, enable project hooks and turn off PBLOB. ICUex and RegexpMatches follow the ICU and stock settings.
-
-```bash
-OUT_DIR=./out-infoschema USE_EXTRAS=1 SQLITE_ENABLE_PBLOB=0 ./sqlite_build.sh --preset bare
-./out-infoschema/bin/sqlite3 :memory: "SELECT name, narg FROM funcs WHERE builtin=1 AND name='abs';"
-```
-
-SQLite JSON is required by PBLOB and RegexpMatches. `CC` selects the compiler executable (default `gcc`), `CFLAGS` defaults to `-O2`, and `JOBS` sets GNU Make parallelism. `CPPFLAGS` and `LDFLAGS` are passed through to configure. SQLite's configure requires a space-free source and build path. Set `OUT_DIR` to a space-free location when the harness is in a directory with spaces.
+`bare` selects dependencies and extensions; it does not reset SQLite to upstream compile defaults. All presets enable session support, FTS3/4/5, RTree, GeoPoly, column metadata, DBPAGE, DBSTAT and carray. The [base compile flags](./sqlite_build.sh) also enable RBU, API armor and STAT4, disable double-quoted string literals (`SQLITE_DQS=0`), and enable foreign keys by default. `CC` selects the compiler (default `gcc`), `CFLAGS` defaults to `-O2`, and `JOBS` sets Make parallelism. `CPPFLAGS` and `LDFLAGS` are passed through to configure.
 
 ### System dependencies
 
@@ -119,7 +63,7 @@ A missing requirement triggers installation through APT or DNF, followed by a se
 
 ## Local outputs
 
-`OUT_DIR` defaults to `./out/` beside the driver. The paths below show the default layout.
+The paths below are relative to the build harness when `OUT_DIR` is unset.
 
 | Default path | Contents |
 |---|---|
@@ -144,27 +88,94 @@ For a shared-library consumer, set `PKG_CONFIG_PATH=./out/lib/pkgconfig` and sel
 
 ## Source preparation and reuse
 
-Start at `main()` to follow the build in execution order. `collect_extensions()` selects the sources, `prepare_target_sources()` stages them for the amalgamation, and `publish_package()` switches the verified prefix into place. [Build driver](./sqlite_build.sh)
+The [build driver](./sqlite_build.sh) registers stock sources first, then sources the enabled project hooks. It obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered inputs, configures SQLite and runs `make .target_source`. The [initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) adapts extension entry points and generates `tsrc/misc_ext_init.c`; the [include bundler](./tool/bundle_extra_src.tcl) expands local includes. If any sources were selected, the ordered `EXTRA_SRC` list and `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` put the code and its per-connection dispatcher into the amalgamation.
 
-The first build caches SQLite's canonical source archive at `./out/cache/sqlite.zip`, fetches the selected project extension sources, and downloads the FP16 headers when PBLOB is enabled. The InfoSchema hook caches its single source at `./out/cache/SQLiteInfoSchema/src/infoschema.c`. Downloads follow redirects, retry, and enter the cache only after a complete HTTP 200 response with a non-HTML body. Extraction checks the expected source files before publishing the source tree. Later builds reuse the cached inputs. To refresh an upstream source, move its cached file aside and rebuild. [Source helpers](./tool/sources.sh)
+The [source helpers](./tool/sources.sh) reuse a nonempty regular file in `out/cache/` without a network request. On a miss, the download must complete with final HTTP status `200`, a declared media type other than `text/html`, and a nonempty payload. This checks headers and transfer success, not the payload’s contents. ZIP extraction separately checks for one source root with the expected files.
 
-After `make .target_source`, the two Tcl helpers patch extension initializers, generate `./out/build/tsrc/misc_ext_init.c` and bundle local headers. The ordered `EXTRA_SRC` list puts the stock regex engine before RegexpMatches, which uses its private definitions. Both PBLOB and RegexpMatches also use SQLite's private JSON code. The PBLOB hook declares `SQLITE_RESULT_SUBTYPE` on the staged `pblob_unpack` registration so the strict upstream CLI can return nested JSON. The cached upstream source stays available for subsequent builds.
+| Input | Cached location under `out/cache/` | Source |
+|---|---|---|
+| SQLite | `sqlite.zip` | SQLite source snapshot |
+| Project C sources | `<repository>/src/<name>.c` | Selected extension repositories’ `main` branches |
+| FP16 headers | `fp16_master.zip` | FP16’s `master` branch, when required by a hook |
 
-With `USE_EXTRAS=1`, the driver sources every `./sqlite_ext_*.sh` in filename order after registering the stock sources. Each hook sets its own defaults, validates its switches with `validate_switches`, and checks its prerequisites. Adding or removing a hook file changes the next build. [ICUex hook](./sqlite_ext_icuex.sh)
+A different SQLite archive digest triggers re-extraction. Changes to the recorded sources, hooks, flags, compiler or dependency information trigger reconfiguration; builds sharing a root are serialized. The manifest in `out/build/build-inputs.txt` records what was used, not a trusted upstream checksum or version pin. To refresh an input, move its cached file aside and rebuild. To reproduce a configuration, retain the input files and manifest together with the toolchain and dependency versions.
 
-Use `project_source REPOSITORY BASENAME MACRO` to register a remote C source or `add_source PATH MACRO` for a local file. Use `register_download URL CACHE_PATH` for additional inputs. Downloads start after all hooks have registered. Preparation callbacks run later, when the target sources exist. For example, PBLOB registers its FP16 archive and a callback that copies its headers into the staged tree. The driver rebuilds generated code when effective settings or inputs change and serializes builds using the same output root. [PBLOB hook](./sqlite_ext_pblob.sh)
+`./sqlite_build.sh clean` removes managed source, build and package outputs, preserving the download cache and any Conda prefix. Use separate `OUT_DIR` values to keep multiple distributions available at once.
 
-`./sqlite_build.sh clean` removes the managed source, build and package outputs while retaining `./out/cache/`. Use a separate `OUT_DIR` to keep several presets available side by side.
+### Project extension hooks
+
+| Project extension | Hook switch | SQL interface | Build dependency |
+|---|---|---|---|
+| [ICUex](https://github.com/pchemguy/SQLiteICUex) | [`SQLITE_ENABLE_ICUEX`](./sqlite_ext_icuex.sh) | Unicode case folding, normalization and collations. | `USE_ICU=1`. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](./sqlite_ext_infoschema.sh) | Read-only virtual tables for SQLite metadata. | SQLite’s virtual-table and metadata interfaces; no external library. |
+| [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | [`SQLITE_ENABLE_PBLOB`](./sqlite_ext_pblob.sh) | Convert between numeric JSON arrays and binary16/binary32 BLOBs. | SQLite’s private JSON code and FP16 headers staged into `tsrc`; no FP16 library. |
+| [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | [`SQLITE_ENABLE_REGEXPMATCHES`](./sqlite_ext_regexpmatches.sh) | Return successive regular-expression matches as a JSON array. | SQLite’s private JSON code and stock `regexp.c` (`SQLITE_EXTRA=1`), earlier in the amalgamation. |
+
+To add a hook, place `sqlite_ext_<name>.sh` beside the driver. With `USE_EXTRAS=1` it sources the matching files in filename order after stock registration. Each hook owns its switch, defaults and prerequisites; no driver edit is needed.
+
+- Register a remote C source with `project_source REPOSITORY BASENAME MACRO` (for `pchemguy/REPOSITORY`, branch `main`, file `src/BASENAME.c`), or a local one with `add_source PATH MACRO`.
+- Register extra downloads with `register_download URL CACHE_PATH`. Include header archives in `header_archives` to track changes. Downloads start after all hooks have registered.
+- Add a preparation function to `prepare_steps` if files must be staged after `tsrc` exists. A hook can also append a SQL query returning `1` to `smoke_tests` for pre-publication verification.
+
+## Use the build from Conda Python
+
+Run the wrapper from Bash with a dedicated, writable, whitespace-free output path. The bundled bootstrap supports glibc-based x86-64 and AArch64 Linux. No prior activation is required: the target is `$OUT_DIR/conda` (default `./out/conda`), not the caller’s active Conda prefix.
+
+```bash
+./sqlite_build_conda.sh --preset full
+```
+
+On first setup, the wrapper stages the [bootstrap script](./tool/conda_env/Anaconda.sh) and the [base](./tool/conda_env/Anaconda_bootstrap.yml) and [project](./tool/conda_env/Anaconda.yml) manifests beside the target prefix. The bootstrap uses Micromamba to create the environment and writes `./out/conda_activate.sh`. Later runs reuse the prefix when its Python is executable and no interrupted setup is pending.
+
+On a rebuild the wrapper removes the managed `out/bin` link and `out/build` directory, retaining sources and downloads. It refuses to claim an unmarked output root containing any of its managed paths. After building, it replaces the actual file behind the prefix’s `lib/libsqlite3.so.0` by rename, preserving the Conda symlinks and package-cache hardlinks. The installed filename can still carry Conda’s version.
+
+The wrapper starts the prefix’s Python in isolated mode, opens a SQLite connection, checks the library path in `/proc/self/maps` and compares its bytes with `out/lib/libsqlite3.so.0`. It prints the interpreter, loaded path, SQLite version and source ID. If this check fails, it restores the previous library.
+
+### Run Python and check the extensions
+
+For scripts and tests, invoke the environment’s interpreter directly. For example, check the dispatcher on the same connection your Python application would use:
+
+```bash
+./out/conda/bin/python -I - <<'PY'
+import sqlite3
+from contextlib import closing
+
+with closing(sqlite3.connect(":memory:")) as db:
+    print(db.execute("SELECT sqlite_compileoption_used('EXTRA_AUTOEXT')").fetchone()[0])
+PY
+```
+
+Expect `1` for a build containing selected extension sources, or `0` for an unmodified `bare` preset. The [per-extension SQL checks](#verification) run through the same `db.execute()` interface. A version match alone does not identify a custom build.
+
+For interactive use:
+
+```bash
+source ./out/conda_activate.sh
+python -c 'import sqlite3, sys; print(sys.executable, sqlite3.sqlite_version)'
+conda deactivate
+```
+
+### Switch presets or keep separate environments
+
+Rerun the wrapper with another `--preset` to replace SQLite in that prefix, then start a fresh Python process. If a Conda package update reinstalls its own library, rerun the wrapper. To keep two environments, use distinct output roots:
+
+```bash
+OUT_DIR=./out-bare ./sqlite_build_conda.sh --preset bare
+./out-bare/conda/bin/python -c 'import sqlite3; print(sqlite3.sqlite_version)'
+```
 
 ## Verification
 
-Run the cache and dependency tests and the native build matrix with Python, pytest, `pkg-config`, GCC and binutils available.
+Successful publication means the staged CLI reported the expected SQLite version and passed the selected hooks’ smoke queries. The CLI embeds the amalgamation, so it does not by itself verify how a separate application links or which shared library Python loaded.
 
-```bash
-python3 -m pytest -v ./tests
-```
+| Extension | Registration on a fresh connection | Functional SQL probe | Expected value |
+|---|---|---|---|
+| ICUex | `UTF_CI`, `UTF_CI_AI`; `str_casefold/1`, `str_normalize/2` | `SELECT str_casefold('ABC');` | `abc` |
+| InfoSchema | Virtual-table modules including `funcs`, `stats`, `tables` | `SELECT name FROM funcs WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
+| PBLOB | `pblob_pack/1`, `pblob_pack/2`, `pblob_unpack/1` | `SELECT typeof(pblob_pack('[1,2]'));` | `blob` |
+| RegexpMatches | `regexp_matches/2`, `regexpi_matches/2` | `SELECT regexp_matches('[0-9]+', 'a12b3');` | `["12","3"]` |
 
-The native tests build the presets, disable each project extension in turn, and exercise both a project-only selection and InfoSchema alone. They relocate each prefix and run the packaged CLI and separately linked shared and static C clients. They check all stock modules, both ICUex collations, project function arities and flags, InfoSchema module registration, and representative SQL results. A separate test adds a local hook to a copy of the driver, disables project hooks, then removes the hook and rebuilds. The full preset also exercises an offline rebuild and confirms that a failed archive copy preserves the published package. To retain the last configuration and its source cache between test runs, pass `--build-root ./out-tests`.
+Here `name/n` means a function with `n` arguments. Run a functional probe only for an enabled extension. For absence checks, query the matching registry (`pragma_function_list`, `pragma_collation_list` or `pragma_module_list`) with exact names; an omitted registration returns no rows. The shell can register some stock extensions itself: use a **library connection** to verify that stock modules are absent.
 
 | Stock source(s) | Availability checked on a fresh library connection |
 |---|---|
@@ -172,11 +183,22 @@ The native tests build the presets, disable each project extension in turn, and 
 | `csv`, `fuzzer`, `prefixes`, `series` | Virtual-table modules `csv`, `fuzzer`, `prefixes`, `generate_series` |
 | `uint` | Collation `uint` |
 
-| Project extension | SQL surface checked |
-|---|---|
-| ICUex | Collations `UTF_CI`, `UTF_CI_AI`, `str_casefold(text)`, `str_normalize(text, kind)` |
-| [InfoSchema](./sqlite_ext_infoschema.sh) | Read-only metadata tables such as `funcs`, `tables` and `stats`. [Shortcut queries](https://github.com/pchemguy/SQLiteInfoSchema#build-and-query) |
-| PBLOB | `pblob_pack(json)`, `pblob_pack(json, format)`, `pblob_unpack(blob)` |
-| RegexpMatches | `regexp_matches(pattern, text)`, `regexpi_matches(pattern, text)` |
+### Run the harness tests
 
-The shell also registers several stock extensions itself. Use a library connection when verifying that a preset omits the stock modules. [Registration checks](./tests/test_presets.py)
+From this directory, with Python and pytest available:
+
+```bash
+python3 -m pytest -v ./tests
+```
+
+- [Helper tests](./tests/test_harness.py) exercise cache, downloads, archive layout and dependency handling with local fixtures.
+- [Conda wrapper tests](./tests/test_conda_wrapper.py) exercise output ownership, library replacement, loaded-path checks and rollback with a fixture interpreter and stand-ins for bootstrap and compilation. They do not download a Conda environment.
+- [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. A cold run fetches source inputs; missing development packages can trigger [APT or DNF installation](#system-dependencies). It requires the native toolchain, `pkg-config`, `ldd` and `readelf`. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact.
+
+Pass `--build-root ./out-tests` to retain the native test cache and last build between runs.
+
+## Summary
+
+- Run `./sqlite_build.sh` for the CLI and C development libraries. Copy `out/package/.` to distribute the verified prefix with its relative symlinks intact.
+- Use `./sqlite_build_conda.sh` for a Conda Python environment linked to the selected build.
+- Verify the interface you will use: the CLI, a separately linked C client, or the target Python interpreter.
