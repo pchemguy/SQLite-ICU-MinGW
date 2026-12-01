@@ -8,7 +8,7 @@
 
 ## Build
 
-The driver requires Bash, GCC, GNU Make, binutils, `flock`, and standard GNU utilities. Downloads and extraction use `curl` and `unzip`. Source preparation uses system `tclsh` when available or builds SQLite’s bundled Jim interpreter. The default build needs ICU and zlib development packages; on APT or DNF systems the driver attempts to [install missing dependencies](#system-dependencies).
+Provide Bash, GCC, GNU Make, binutils, `flock` and standard GNU utilities; downloads and extraction use `curl` and `unzip`. Source preparation uses system `tclsh` when available or builds SQLite’s bundled Jim interpreter. For the default build, the driver can [install missing ICU/zlib development packages and pkg-config](#system-dependencies) on APT or DNF systems. It does not install the build toolchain.
 
 Run the following from the directory containing the driver. The commands use the default output path.
 
@@ -59,7 +59,21 @@ When ICU is selected, the harness probes `icu-i18n` and `icu-uc` with `pkg-confi
 | APT | `libicu-dev` | `zlib1g-dev` | `pkg-config` |
 | DNF | `libicu-devel` | `pkgconfig(zlib)` | `pkgconf-pkg-config` |
 
-A missing requirement triggers installation through APT or DNF, followed by a second probe. Only package installation and the APT index refresh use `sudo` when the caller is an ordinary user. Other distributions can build with the required modules already installed. The `bare` and `bare-icu` presets leave optional zlib support to SQLite's own detection. ICU and zlib runtime libraries are resolved by the system loader.
+The helper installs only the missing packages from this table for the selected features, then probes again. Only package installation and the APT index refresh use `sudo` when the caller is an ordinary user. Other distributions can build with the required modules already installed. The `bare` and `bare-icu` presets leave optional zlib support to SQLite's own detection. ICU and zlib runtime libraries are resolved by the system loader.
+
+## Harness
+
+The `main` function in [sqlite_build.sh](./sqlite_build.sh) dispatches the build stages. The driver owns the stock module list and build settings; project-specific filenames and SQL checks belong to the hooks.
+
+| Component | Responsibility |
+|---|---|
+| [Driver](./sqlite_build.sh) and [build-root helper](./tool/build_root.sh) | Select the preset and switches, resolve and lock the output root, then coordinate source preparation, compilation and publication. |
+| [Dependency helper](./tool/dependencies.sh) and [source helpers](./tool/sources.sh) | Probe the selected development packages; queue and cache downloads, unpack archives, and record source names and feature macros for the driver. |
+| [Project hooks](#project-extension-hooks) | Run after stock **registration**, before downloads. Each hook checks its own switch and registers its sources, optional preparation callbacks and smoke queries. A preparation callback runs later, after `make .target_source` creates `tsrc`. |
+| [Initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) and [include bundler](./tool/bundle_extra_src.tcl) | Work on the staged C files. The patcher generates the per-connection dispatcher; the bundler inlines local includes before Make builds the amalgamation. |
+| [Conda wrapper](./sqlite_build_conda.sh) | A separate entry point that calls the native driver and installs the published shared library into its target Python prefix. The native driver does not install into Conda. |
+
+Once compiled, the driver stages the CLI, libraries, headers and pkg-config file in a private directory. It checks the CLI version and runs the registered smoke queries **before** switching the public `out/package` link to the new generation.
 
 ## Local outputs
 
@@ -77,18 +91,46 @@ The paths below are relative to the build harness when `OUT_DIR` is unset.
 | `./out/build/` | Configured build, staged sources in `./out/build/tsrc/`, and generated `./out/build/sqlite3.c` |
 | `./out/build/build-inputs.txt` | Source digests, effective flags, compiler and dependency information |
 
-`./out/bin`, `./out/include` and `./out/lib` point into `./out/package/`. The harness stages and verifies the distribution before switching the `./out/package` symlink. To make a copy that preserves the relative library symlinks, run
+`./out/bin`, `./out/include` and `./out/lib` point into `./out/package/`. To distribute a copy with the relative library symlinks intact, use a **new, empty directory**. Copying over a previous distribution can leave obsolete files behind.
 
 ```bash
-mkdir -p ./dist
-cp -a ./out/package/. ./dist/
+mkdir ./dist && cp -a ./out/package/. ./dist/
 ```
 
-For a shared-library consumer, set `PKG_CONFIG_PATH=./out/lib/pkgconfig` and select the local library at runtime. For static linking, use `./out/lib/libsqlite3.a` and retain the private system link flags from `pkg-config --static --libs sqlite3`. The installed CLI embeds the customized amalgamation. The tests exercise the packaged libraries through separate C clients.
+### Link a C client
+
+The CLI embeds the amalgamation. To test the packaged libraries instead, build the small [C client](./tests/client.c) from this directory. The commands below use the default output root and GCC response files to pass the flags from the **local** `sqlite3.pc`.
+
+```bash
+prefix=$(realpath ./out)
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+client_dir=$(mktemp -d)
+pkg-config --cflags sqlite3 > "$client_dir/cflags.rsp"
+```
+
+**Shared SQLite.** pkg-config selects the library at link time; the runtime search path selects it when the client starts. Check that `ldd` resolves `libsqlite3.so.0` under the chosen prefix.
+
+```bash
+pkg-config --libs sqlite3 > "$client_dir/shared.rsp"
+gcc @"$client_dir/cflags.rsp" ./tests/client.c -o "$client_dir/shared" \
+    @"$client_dir/shared.rsp" "-Wl,-rpath,$prefix/lib"
+env -u LD_LIBRARY_PATH ldd "$client_dir/shared" | grep 'libsqlite3\.so'
+env -u LD_LIBRARY_PATH "$client_dir/shared" 'SELECT sqlite_source_id();'
+```
+
+**Static SQLite.** `pkg-config --static` adds private dependencies but does not force the linker to choose `libsqlite3.a`. Pass the archive explicitly and remove only the redundant `-lsqlite3` token from the remaining flags. `readelf` should show **no** `NEEDED` entry for `libsqlite3.so.0`; ICU, zlib or other system dependencies may still be shared.
+
+```bash
+pkg-config --static --libs sqlite3 | sed -E 's/(^|[[:space:]])-lsqlite3([[:space:]]|$)/\1\2/' > "$client_dir/private.rsp"
+gcc @"$client_dir/cflags.rsp" ./tests/client.c -o "$client_dir/static" \
+    "$prefix/lib/libsqlite3.a" @"$client_dir/private.rsp"
+readelf -d "$client_dir/static" | grep NEEDED
+"$client_dir/static" 'SELECT sqlite_source_id();'
+```
 
 ## Source preparation and reuse
 
-The [build driver](./sqlite_build.sh) registers stock sources first, then sources the enabled project hooks. It obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered inputs, configures SQLite and runs `make .target_source`. The [initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) adapts extension entry points and generates `tsrc/misc_ext_init.c`; the [include bundler](./tool/bundle_extra_src.tcl) expands local includes. If any sources were selected, the ordered `EXTRA_SRC` list and `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` put the code and its per-connection dispatcher into the amalgamation.
+After the stock list and project hooks have registered their inputs, the [driver](./sqlite_build.sh) obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered files, configures SQLite and runs `make .target_source`. If any extension sources were selected, the ordered `EXTRA_SRC` list ends with `tsrc/misc_ext_init.c`. The sources enter the amalgamation in that order; `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` makes SQLite invoke the generated dispatcher on each new connection.
 
 The [source helpers](./tool/sources.sh) reuse a nonempty regular file in `out/cache/` without a network request. On a miss, the download must complete with final HTTP status `200`, a declared media type other than `text/html`, and a nonempty payload. This checks headers and transfer success, not the payload’s contents. ZIP extraction separately checks for one source root with the expected files.
 
@@ -111,11 +153,19 @@ A different SQLite archive digest triggers re-extraction. Changes to the recorde
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | [`SQLITE_ENABLE_PBLOB`](./sqlite_ext_pblob.sh) | Convert between numeric JSON arrays and binary16/binary32 BLOBs. | SQLite’s private JSON code and FP16 headers staged into `tsrc`; no FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | [`SQLITE_ENABLE_REGEXPMATCHES`](./sqlite_ext_regexpmatches.sh) | Return successive regular-expression matches as a JSON array. | SQLite’s private JSON code and stock `regexp.c` (`SQLITE_EXTRA=1`), earlier in the amalgamation. |
 
-To add a hook, place `sqlite_ext_<name>.sh` beside the driver. With `USE_EXTRAS=1` it sources the matching files in filename order after stock registration. Each hook owns its switch, defaults and prerequisites; no driver edit is needed.
+To add a hook, place `sqlite_ext_<name>.sh` beside the driver. With `USE_EXTRAS=1` the driver **sources every matching file** in filename order after stock registration. Each hook owns its switch, defaults and prerequisites; no driver edit is needed. Use a conditional or `return 0` to skip a disabled hook. Do not use `exit 0`: the hook runs in the driver's shell.
 
 - Register a remote C source with `project_source REPOSITORY BASENAME MACRO` (for `pchemguy/REPOSITORY`, branch `main`, file `src/BASENAME.c`), or a local one with `add_source PATH MACRO`.
 - Register extra downloads with `register_download URL CACHE_PATH`. Include header archives in `header_archives` to track changes. Downloads start after all hooks have registered.
 - Add a preparation function to `prepare_steps` if files must be staged after `tsrc` exists. A hook can also append a SQL query returning `1` to `smoke_tests` for pre-publication verification.
+
+For example, a local `demo.c` defining `int sqlite3DemoInit(sqlite3 *db)` can be registered by a one-line `sqlite_ext_demo.sh`:
+
+```bash
+add_source "$base/demo.c" DEMO
+```
+
+`DEMO` is the suffix, not the full define or an arbitrary label: the patcher derives `SQLITE_ENABLE_DEMO` from the initializer, and the driver checks for that guard in the generated dispatcher. Choose a unique C basename: all sources are copied into one `tsrc` directory. The driver preserves spaces in a source filename when passing the list to Make; the output root itself must still be space-free.
 
 ## Use the build from Conda Python
 
@@ -127,9 +177,9 @@ Run the wrapper from Bash with a dedicated, writable, whitespace-free output pat
 
 On first setup, the wrapper stages the [bootstrap script](./tool/conda_env/Anaconda.sh) and the [base](./tool/conda_env/Anaconda_bootstrap.yml) and [project](./tool/conda_env/Anaconda.yml) manifests beside the target prefix. The bootstrap uses Micromamba to create the environment and writes `./out/conda_activate.sh`. Later runs reuse the prefix when its Python is executable and no interrupted setup is pending.
 
-On a rebuild the wrapper removes the managed `out/bin` link and `out/build` directory, retaining sources and downloads. It refuses to claim an unmarked output root containing any of its managed paths. After building, it replaces the actual file behind the prefix’s `lib/libsqlite3.so.0` by rename, preserving the Conda symlinks and package-cache hardlinks. The installed filename can still carry Conda’s version.
+On a rebuild the wrapper removes the managed `out/bin` link and `out/build` directory, retaining sources and downloads. It refuses to claim an unmarked output root containing any of its managed build or package paths. The native driver uses the compiler and pkg-config search paths of the **calling shell**; the wrapper does not activate the target prefix to select ICU or zlib. It installs **only SQLite**, not its shared dependencies. Those must be available to the loader used by the target Python.
 
-The wrapper starts the prefix’s Python in isolated mode, opens a SQLite connection, checks the library path in `/proc/self/maps` and compares its bytes with `out/lib/libsqlite3.so.0`. It prints the interpreter, loaded path, SQLite version and source ID. If this check fails, it restores the previous library.
+After the native package is published, the wrapper replaces the real file behind `out/conda/lib/libsqlite3.so.0` by rename, preserving the prefix symlinks and Conda package-cache hardlinks. The installed filename can still carry Conda’s version. It starts the prefix’s Python in isolated mode, opens a connection, checks `/proc/self/maps` and compares the loaded library byte for byte with `out/lib/libsqlite3.so.0`. It prints the interpreter, loaded path, SQLite version and source ID. If verification fails, it restores the **previous library in the Conda prefix**; `out/package` still points to the newly built distribution.
 
 ### Run Python and check the extensions
 
@@ -147,13 +197,15 @@ PY
 
 Expect `1` for a build containing selected extension sources, or `0` for an unmodified `bare` preset. The [per-extension SQL checks](#verification) run through the same `db.execute()` interface. A version match alone does not identify a custom build.
 
-For interactive use:
+For interactive use, if bootstrap created the activation script:
 
 ```bash
 source ./out/conda_activate.sh
 python -c 'import sqlite3, sys; print(sys.executable, sqlite3.sqlite_version)'
 conda deactivate
 ```
+
+When the wrapper reuses a prefix with an executable Python, it does not regenerate a missing activation script. Invoke `./out/conda/bin/python` directly in that case.
 
 ### Switch presets or keep separate environments
 
@@ -164,9 +216,31 @@ OUT_DIR=./out-bare ./sqlite_build_conda.sh --preset bare
 ./out-bare/conda/bin/python -c 'import sqlite3; print(sqlite3.sqlite_version)'
 ```
 
+### Use a different existing Conda environment
+
+The wrapper does not install into an arbitrary activated environment. For a manual installation, match the target Python’s architecture and SQLite ABI, and check `ldd ./out/lib/libsqlite3.so.0` for shared dependencies the target loader must be able to resolve. Locate the real file with `realpath "$CONDA_PREFIX/lib/libsqlite3.so.0"` and confirm it is inside that environment’s `lib` directory.
+
+With processes using the environment closed, rename the real file to an unused backup name and install the contents of `./out/lib/libsqlite3.so.0` at the original real path. Leave the symlinks in place and do not overwrite a package-cache hardlink in place. Start the target prefix’s Python, import `sqlite3`, and run a [functional check](#verification) for the selected build. If the replacement fails, move it aside and restore the backup. Rebuilding Python is normally unnecessary.
+
 ## Verification
 
 Successful publication means the staged CLI reported the expected SQLite version and passed the selected hooks’ smoke queries. The CLI embeds the amalgamation, so it does not by itself verify how a separate application links or which shared library Python loaded.
+
+### Verify upstream ICU
+
+Run these statements on the **same connection** in any ICU-enabled build, including the bare ICU preset with no project extensions. The first query exercises SQLite's upstream ICU casing; the last compares the same two characters using two locales' collation data. Neither check uses ICUex or the extension dispatcher.
+
+```sql
+SELECT hex(lower('I', 'tr_TR')) AS turkish_lower_i;  -- C4B1
+SELECT icu_load_collation('sv_SE', 'probe_sv');
+SELECT icu_load_collation('de_DE', 'probe_de');
+SELECT (char(228) COLLATE probe_sv > 'z') AS swedish_after_z,
+       (char(228) COLLATE probe_de < 'z') AS german_before_z;
+```
+
+The last query should return `1 | 1`: Swedish sorts `ä` after `z`; German sorts it before `z`. This checks those locale data, not the completeness of the entire ICU installation.
+
+### Project and stock extension checks
 
 | Extension | Registration on a fresh connection | Functional SQL probe | Expected value |
 |---|---|---|---|
@@ -195,7 +269,7 @@ python3 -m pytest -v ./tests
 - [Conda wrapper tests](./tests/test_conda_wrapper.py) exercise output ownership, library replacement, loaded-path checks and rollback with a fixture interpreter and stand-ins for bootstrap and compilation. They do not download a Conda environment.
 - [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. A cold run fetches source inputs; missing development packages can trigger [APT or DNF installation](#system-dependencies). It requires the native toolchain, `pkg-config`, `ldd` and `readelf`. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact.
 
-Pass `--build-root ./out-tests` to retain the native test cache and last build between runs.
+Pass `--build-root ./out-tests` to retain the native test cache and last build between runs. Give the tests a **dedicated** root, not your working `out`: the suite publishes several presets there and finishes with a different hook selection. The published package is not restored to your previous build.
 
 ## Summary
 
