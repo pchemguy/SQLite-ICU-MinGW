@@ -311,6 +311,11 @@ proc generate_dispatcher {outfile registered_modules} {
 # 1. Normalize input arguments to prevent NMake list evaluation bugs
 set clean_files {}
 foreach arg $argv {
+    # Keep an existing path intact; NMake may also supply several names in one argument.
+    if {[file isfile $arg]} {
+        lappend clean_files $arg
+        continue
+    }
     set cleaned [string map [list \u00a0 " "] $arg]
     set cleaned [string trim $cleaned]
     foreach item [split $cleaned " "] {

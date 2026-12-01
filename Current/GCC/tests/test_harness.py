@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -81,6 +82,19 @@ def test_archive_requires_complete_source_root(tmp_path):
     with ZipFile(archive, "a") as zipfile:
         zipfile.writestr("second/file", "data")
     assert shell(script, SOURCES, archive, tmp_path / "ambiguous").returncode
+
+
+def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
+    tclsh = shutil.which("tclsh")
+    if not tclsh:
+        pytest.skip("requires tclsh")
+    for name, module in [("two words.c", "Demo"), ("one.c", "One"), ("other.c", "Other")]:
+        (tmp_path / name).write_text(f"int sqlite3{module}Init(sqlite3 *db){{return 0;}}\n")
+    subprocess.run([tclsh, BASE / "tool/patch_sqlite_misc_autoext.tcl", "two words.c", "one.c other.c"],
+                   cwd=tmp_path, check=True)
+    dispatcher = (tmp_path / "misc_ext_init.c").read_text()
+    for module in ("Demo", "One", "Other"):
+        assert f"rc = sqlite3{module}Init(db);" in dispatcher
 
 
 @pytest.mark.parametrize(("manager", "packages"), [
