@@ -15,31 +15,43 @@ TOOLS = ("cl.exe", "nmake.exe", "dumpbin.exe", "lib.exe", "curl.exe")
 
 def test_one_preflight_before_icu_paths():
     main = (STOCK / "sqlite_msbuild.bat").read_text()
-    check = 'call "%~dp0msbuild_check.bat"'
+    check = 'call "%~dp0msbuild.bat"'
     assert main.count(check) == 1
     assert main.index("call :CORE_ENV") < main.index(check) < main.index("call :ICU_OPTIONS")
 
 
-@pytest.fixture
-def preflight(tmp_path):
+@pytest.fixture(scope="module")
+def link_probe(tmp_path_factory):
     if os.name != "nt":
         pytest.skip("executes Windows batch files")
+    cc = shutil.which("cl.exe")
+    if not cc:
+        pytest.skip("requires a developer prompt to build the isolated linker probe")
+    directory = tmp_path_factory.mktemp("link-probe")
+    (directory / "probe.c").write_text('#include <stdio.h>\nint main(void) { puts("Microsoft (R) Incremental Linker"); return 0; }\n')
+    subprocess.run([cc, "/nologo", "/MT", "probe.c"], cwd=directory, check=True)
+    return directory / "probe.exe"
+
+
+@pytest.fixture
+def preflight(tmp_path, link_probe):
     sys32 = Path(os.environ["SystemRoot"]) / "System32"
     for name in ("where.exe", "findstr.exe"):
         shutil.copyfile(sys32 / name, tmp_path / name)
     for name in TOOLS:
         (tmp_path / name).touch()  # WHERE probes only, except in the real DUMPBIN test.
+    shutil.copyfile(link_probe, tmp_path / "link.exe")
     windows = tmp_path / "Windows"
     (windows / "System32").mkdir(parents=True)
     (windows / "System32" / "tar.exe").touch()
 
     def run(**settings):
         env = os.environ.copy()
-        env.update(PATH=str(tmp_path), WINDIR=str(windows), VCINSTALLDIR="fixture",
+        env.update(PATH=str(tmp_path), WINDIR=str(windows), VSINSTALLDIR=str(tmp_path), VCINSTALLDIR=str(tmp_path),
                    VISUALSTUDIOVERSION="17.0", VSCMD_ARG_TGT_ARCH="x64", USE_ICU="0",
                    CONDA_PREFIX="", NO_COLOR="1")
         env.update(settings)
-        return subprocess.run(f'"{env["COMSPEC"]}" /d /c ""{STOCK / "msbuild_check.bat"}""',
+        return subprocess.run(f'"{env["COMSPEC"]}" /d /v:on /s /c ""{STOCK / "msbuild.bat"}""',
                               env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20)
 
     return run
@@ -49,23 +61,23 @@ def preflight(tmp_path):
 def test_target_and_optional_tcl(preflight, arch):
     result = preflight(VSCMD_ARG_TGT_ARCH=arch)
     assert (result.returncode == 0) == (arch.lower() in {"x86", "x64"}), result.stdout
-    assert "tclsh.exe was not found" in result.stdout
+    assert any("[WARN]" in line and "TCLSH_EXE" in line for line in result.stdout.splitlines())
     if result.returncode:
         assert "VSCMD_ARG_TGT_ARCH" in result.stdout
 
 
-@pytest.mark.parametrize("missing", ["curl.exe", "lib.exe", "dumpbin.exe", "Windows/System32/tar.exe"])
+@pytest.mark.parametrize("missing", ["curl.exe", "lib.exe", "dumpbin.exe", "link.exe", "Windows/System32/tar.exe"])
 def test_missing_required_tool(preflight, tmp_path, missing):
     (tmp_path / missing).unlink()
     result = preflight()
     assert result.returncode != 0
-    assert Path(missing).name in result.stdout
+    assert Path(missing).stem.lower() in result.stdout.lower()
 
 
 def test_missing_vcinstalldir(preflight):
     result = preflight(VCINSTALLDIR="")
     assert result.returncode != 0
-    assert "%VCINSTALLDIR% is not set" in result.stdout
+    assert "VCINSTALLDIR is not set" in result.stdout
 
 
 def test_icu_machine(preflight, tmp_path):
