@@ -153,7 +153,7 @@ A different SQLite archive digest triggers re-extraction. Changes to the recorde
 | Project extension | Hook switch | SQL interface | Build dependency |
 |---|---|---|---|
 | [ICUex](https://github.com/pchemguy/SQLiteICUex) | [`SQLITE_ENABLE_ICUEX`](./sqlite_ext_icuex.sh) | Unicode case folding, normalization and collations. | `USE_ICU=1`. |
-| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](./sqlite_ext_infoschema.sh) | Read-only virtual tables for SQLite metadata. | SQLite’s virtual-table and metadata interfaces; no external library. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](./sqlite_ext_infoschema.sh) | Read-only SQL views of connection metadata and objects in `main`. | SQLite’s virtual-table and metadata interfaces; no external library. |
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | [`SQLITE_ENABLE_PBLOB`](./sqlite_ext_pblob.sh) | Convert between numeric JSON arrays and binary16/binary32 BLOBs. | SQLite’s private JSON code and FP16 headers staged into `tsrc`; no FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | [`SQLITE_ENABLE_REGEXPMATCHES`](./sqlite_ext_regexpmatches.sh) | Return successive regular-expression matches as a JSON array. | SQLite’s private JSON code and stock `regexp.c` (`SQLITE_EXTRA=1`), earlier in the amalgamation. |
 
@@ -249,11 +249,11 @@ The last query should return `1 | 1`: Swedish sorts `ä` after `z`; German sorts
 | Extension | Registration on a fresh connection | Functional SQL probe | Expected value |
 |---|---|---|---|
 | ICUex | `UTF_CI`, `UTF_CI_AI`; `str_casefold/1`, `str_normalize/2` | `SELECT str_casefold('ABC');` | `abc` |
-| InfoSchema | Virtual-table modules including `funcs`, `stats`, `tables` | `SELECT name FROM funcs WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
+| InfoSchema | Helper modules include `infoschema_functions`, `infoschema_stats`, and `infoschema_tables` | `SELECT name FROM information_schema.functions WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
 | PBLOB | `pblob_pack/1`, `pblob_pack/2`, `pblob_unpack/1` | `SELECT typeof(pblob_pack('[1,2]'));` | `blob` |
 | RegexpMatches | `regexp_matches/2`, `regexpi_matches/2` | `SELECT regexp_matches('[0-9]+', 'a12b3');` | `["12","3"]` |
 
-Here `name/n` means a function with `n` arguments. Run a functional probe only for an enabled extension. For absence checks, query the matching registry (`pragma_function_list`, `pragma_collation_list` or `pragma_module_list`) with exact names; an omitted registration returns no rows. The shell can register some stock extensions itself: use a **library connection** to verify that stock modules are absent.
+The InfoSchema probe assumes the default attachment name and view suffix with automatic activation enabled. Here `name/n` means a function with `n` arguments. Run a functional probe only for an enabled extension. For absence checks, query the matching registry (`pragma_function_list`, `pragma_collation_list` or `pragma_module_list`) with exact names; an omitted registration returns no rows. The shell can register some stock extensions itself: use a **library connection** to verify that stock modules are absent.
 
 | Stock source(s) | Availability checked on a fresh library connection |
 |---|---|
