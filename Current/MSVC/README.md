@@ -109,7 +109,7 @@ The stock source list lives in the driver: `SQLITE_EXTRA=1` selects modules from
 | Bundled hook | Inputs it stages | What it adds to SQLite |
 |---|---|---|
 | [`sqlite_ext_icuex.bat`](sqlite_ext_icuex.bat) | `icuex.c` | [ICUex](https://github.com/pchemguy/SQLiteICUex): Unicode string functions and collations. |
-| [`sqlite_ext_infoschema.bat`](sqlite_ext_infoschema.bat) | `infoschema.c` | [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema): read-only virtual tables for SQLite metadata. |
+| [`sqlite_ext_infoschema.bat`](sqlite_ext_infoschema.bat) | `infoschema.c` | [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema): read-only views of connection metadata and objects in `main`. |
 | [`sqlite_ext_pblob.bat`](sqlite_ext_pblob.bat) | `pblob.c` and FP16 headers | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob): functions that pack and unpack numeric arrays. |
 | [`sqlite_ext_regexpmatches.bat`](sqlite_ext_regexpmatches.bat) | `regexpmatches.c` | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches): functions that return successive regular-expression matches. |
 
@@ -392,7 +392,7 @@ When `USE_EXTRAS=1`, the driver discovers and calls each project hook beside it.
 | Project extension | Hook switch | SQL interface | Build dependency |
 |---|---|---|---|
 | [ICUex](https://github.com/pchemguy/SQLiteICUex) | [`SQLITE_ENABLE_ICUEX`](sqlite_ext_icuex.bat) | `UTF_CI` and `UTF_CI_AI` collations; `str_casefold()` and `str_normalize()`. | `USE_ICU=1` supplies ICU. |
-| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](sqlite_ext_infoschema.bat) | Read-only virtual tables for SQLite metadata, including `funcs`, `tables` and `stats`. | SQLite’s virtual-table and metadata interfaces; no external library. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](sqlite_ext_infoschema.bat) | Read-only views in the `information_schema` attachment by default. Each view reads an `infoschema_*` virtual-table module. | SQLite’s virtual-table and metadata interfaces; no external library. |
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | [`SQLITE_ENABLE_PBLOB`](sqlite_ext_pblob.bat) | `pblob_pack()` and `pblob_unpack()` convert between numeric JSON arrays and binary16/binary32 BLOBs. | SQLite’s private JSON code and [FP16 headers](#fp16-headers-for-pblob); no FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | [`SQLITE_ENABLE_REGEXPMATCHES`](sqlite_ext_regexpmatches.bat) | `regexp_matches()` and `regexpi_matches()` return successive matches as a JSON array. | SQLite’s private JSON code and the stock `regexp.c` engine (`SQLITE_EXTRA=1`), which must precede this source in the amalgamation. |
 
@@ -421,10 +421,11 @@ Expected collations: `UTF_CI`, `UTF_CI_AI`.
 
 ```sql
 SELECT name FROM pragma_module_list
-WHERE name IN ('funcs', 'stats', 'tables') ORDER BY name;
+WHERE name IN ('infoschema_functions', 'infoschema_stats', 'infoschema_tables')
+ORDER BY name;
 ```
 
-Expected modules for this probe: `funcs`, `stats`, `tables`. This checks registration, not the contents of the virtual tables.
+This registration probe returns `infoschema_functions`, `infoschema_stats`, and `infoschema_tables` in order. The functional check below queries the public view with default activation settings.
 
 #### PBLOB
 
@@ -458,7 +459,7 @@ Run the query for each enabled project extension on a fresh connection:
 | Extension | Query | Expected value |
 |---|---|---|
 | ICUex | `SELECT str_casefold('ABC');` | `abc` |
-| InfoSchema | `SELECT name FROM funcs WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
+| InfoSchema | `SELECT name FROM information_schema.functions WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
 | PBLOB | `SELECT typeof(pblob_pack('[1,2]'));` | `blob` |
 | RegexpMatches | `SELECT regexp_matches('[0-9]+', 'a12b3');` | `["12","3"]` |
 
@@ -580,7 +581,7 @@ import pytest
 
 @pytest.mark.parametrize(("sql", "params", "expected"), [
     pytest.param("SELECT str_casefold(?)", ("ABC",), "abc", id="icuex"),
-    pytest.param("SELECT name FROM funcs WHERE builtin = 1 AND name = ? AND narg = 1",
+    pytest.param("SELECT name FROM information_schema.functions WHERE builtin = 1 AND name = ? AND narg = 1",
                  ("abs",), "abs", id="infoschema"),
     pytest.param("SELECT typeof(pblob_pack(?))", ("[1,2]",), "blob", id="pblob"),
     pytest.param("SELECT regexp_matches(?, ?)", ("[0-9]+", "a12b3"), '["12","3"]', id="regexpmatches"),
