@@ -758,7 +758,11 @@ for %%P in ("%~dp0sqlite_ext_*") do (
 
 if not "%SQLITE_EXTRA%"=="1" if defined EXTRA_SRC (
     set OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit
-    set EXTRA_SRC=%EXTRA_SRC% ""%TSRC%\misc_ext_init.c""
+    
+    rem IMPORTANT - Place misc_ext_init.c in the processing queue BEFORE custom
+    rem             extensions to ensure it is appended to sqlite3.c BEFORE them.
+
+    set EXTRA_SRC=""%TSRC%\misc_ext_init.c"" %EXTRA_SRC%
 )
 
 echo:
