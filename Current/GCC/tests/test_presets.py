@@ -72,10 +72,12 @@ def check_connection(command, icu, stock, project, shell=False):
         assert sql(command, "SELECT hex(lower('I','tr_TR'))") == "C4B1"
     assert {"UTF_CI", "UTF_CI_AI"} & collations == ({"UTF_CI", "UTF_CI_AI"} if "icuex" in project else set())
 
-    infoschema_modules = {"funcs", "tables", "stats"}
+    infoschema_modules = {"infoschema_functions", "infoschema_tables", "infoschema_stats"}
     assert infoschema_modules & modules == (infoschema_modules if "infoschema" in project else set())
     if "infoschema" in project:
-        assert sql(command, "SELECT EXISTS(SELECT 1 FROM funcs WHERE builtin=1 AND name='abs' AND narg=1)") == "1"
+        probe = ("SELECT EXISTS(SELECT 1 FROM information_schema.functions "
+                 "WHERE builtin=1 AND name='abs' AND narg=1)")
+        assert sql(command, probe) == "1"
 
     wanted = set().union(*(pairs for key, pairs in PROJECT_FUNCTIONS.items() if key in project))
     names = {name for pairs in PROJECT_FUNCTIONS.values() for name, _ in pairs}
