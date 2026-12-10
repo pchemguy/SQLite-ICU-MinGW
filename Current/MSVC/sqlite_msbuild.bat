@@ -663,7 +663,7 @@ exit /b %EXIT_STATUS%
 
 set "SECTION=EXTRA_SRC_STOCK"
 
-set OPT_XTRA=%OPT_XTRA%^
+set OPT_XTRA=%OPT_XTRA%      ^
     -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit ^
     -DSQLITE_ENABLE_COMPRESS ^
     -DSQLITE_ENABLE_CSV      ^
@@ -718,7 +718,7 @@ echo:
 echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
 echo:
 
-set EXTRA_SRC=%EXTRA_SRC% ^
+set EXTRA_SRC=%EXTRA_SRC%      ^
     ""%TSRC%\compress.c""      ^
     ""%TSRC%\csv.c""           ^
     ""%TSRC%\decimal.c""       ^
