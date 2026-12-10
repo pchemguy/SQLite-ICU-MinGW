@@ -786,20 +786,7 @@ if not "%ERRORLEVEL%"=="0" (
 
 :: ----- Replace sqlite3.def -----
 
-echo EXPORTS >"%BUILDDIR%\sqlite3.def"
-
-set "PATTERN=^[ ]*[0-9][0-9]*[ ]*[A-Za-z0-9][A-Za-z0-9]*_"
-for /f "usebackq tokens=2 delims=@ " %%A in (
-    `dumpbin /linkermember:2 libsqlite3.lib ^| findstr /R /C:"%PATTERN%"`
-) do (
-    echo %%A
-) >>"%BUILDDIR%\exports.txt"
-if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% Error updating sqlite3.def
-    exit /b %ERRORLEVEL%
-)
-type "%BUILDDIR%\exports.txt" | sort >>"%BUILDDIR%\sqlite3.def"
-del /Q "%BUILDDIR%\exports.txt"
+call :SQLITE_EXPORTS || exit /b !ERRORLEVEL!
 
 nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %*
 if not "%ERRORLEVEL%"=="0" (
@@ -822,6 +809,21 @@ echo:
 exit /b 0
 :: ============================================================================
 :: ============================================================================ SQLITE_BUILD END
+
+
+:: ============================================================================ SQLITE_EXPORTS BEGIN
+:: ============================================================================
+:SQLITE_EXPORTS
+
+:: Capture dumpbin separately so its failure cannot be masked by a pipe.
+:: Both temporary files are truncated, including after an interrupted run.
+dumpbin /linkermember:2 "%BUILDDIR%\libsqlite3.lib" >"%BUILDDIR%\exports.txt" || exit /b !ERRORLEVEL!
+"%TCLSH_CMD%" "%TOOLDIR%\generate_exports.tcl" <"%BUILDDIR%\exports.txt" >"%BUILDDIR%\sqlite3.def.tmp" || exit /b !ERRORLEVEL!
+move /Y "%BUILDDIR%\sqlite3.def.tmp" "%BUILDDIR%\sqlite3.def" >nul || exit /b !ERRORLEVEL!
+del /Q "%BUILDDIR%\exports.txt"
+exit /b 0
+:: ============================================================================
+:: ============================================================================ SQLITE_EXPORTS END
 
 
 :: ============================================================================ COLLECT_BINARIES BEGIN
