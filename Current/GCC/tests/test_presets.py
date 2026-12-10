@@ -78,6 +78,15 @@ def check_connection(command, icu, stock, project, shell=False):
         probe = ("SELECT EXISTS(SELECT 1 FROM information_schema.functions "
                  "WHERE builtin=1 AND name='abs' AND narg=1)")
         assert sql(command, probe) == "1"
+        expected = {"fts3", "fts5", "rtree", "dbpage_vtab", "dbstat_vtab",
+                    "stmtvtab", "bytecode_vtab", *project}
+        if icu:
+            expected.add("icu")
+        if stock:
+            expected.update({"compress", "csv", "decimal", "fuzzer", "noop", "prefixes",
+                             "regexp", "remember", "rot", "series", "sha", "shathree",
+                             "sqlar", "uint", "uuid"})
+        assert sql(command, "SELECT name FROM information_schema.autoexts").splitlines() == sorted(expected)
 
     wanted = set().union(*(pairs for key, pairs in PROJECT_FUNCTIONS.items() if key in project))
     names = {name for pairs in PROJECT_FUNCTIONS.values() for name, _ in pairs}

@@ -25,7 +25,10 @@
 #              4. Dynamic Wrapper: Appends a '#ifndef SQLITE_CORE' block to 
 #                 maintain dual static/dynamic load capability.
 #              5. Dispatcher Gen: Generates 'misc_ext_init.c' with forward 
-#                 declarations and the 'sqlite3ExtraAutoExtInit' dispatcher.
+#                 declarations, the 'sqlite3ExtraAutoExtInit' dispatcher and
+#                 SQLITE_AUTOEXT_LIST for sources later in the amalgamation.
+#                 The macro contains comma-terminated JSON strings only.
+#                 Consumers supply the surrounding array brackets.
 #                 Intelligently converts CamelCase names to UPPER_SNAKE_CASE 
 #                 (e.g., StmtVtab -> STMT_VTAB) for build macros.
 #              6. State Preservation: Reads existing 'misc_ext_init.c' to 
@@ -256,16 +259,39 @@ proc load_existing_registry {outfile registry_var} {
         set content [read $fp]
         close $fp
         
-        # Match ONLY the forward declarations: int sqlite3NameInit(sqlite3*);
-        set pattern {int\s+sqlite3([A-Z][a-zA-Z0-9_]*?)Init\s*\(\s*sqlite3\s*\*\s*\)\s*;}
-        
-        foreach {- old_camel} [regexp -all -inline $pattern $content] {
+        # Keep the original guard. Json2Text alone cannot distinguish
+        # SQLITE_ENABLE_JSON2_TEXT from SQLITE_ENABLE_JSON2TEXT.
+        set pattern [string cat \
+            {#ifdef\s+SQLITE_ENABLE_([A-Z0-9_]+)\s+} \
+            {int\s+sqlite3([A-Z][a-zA-Z0-9_]*?)Init\s*\(\s*sqlite3\s*\*\s*\)\s*;}]
+
+        foreach {- old_upper old_camel} [regexp -all -inline $pattern $content] {
             # Extra safety: never register the dispatcher itself
             if {$old_camel ne "ExtraAutoExt"} {
-                set registry($old_camel) [camel_to_upper_snake $old_camel]
+                set registry($old_camel) $old_upper
             }
         }
     }
+}
+
+# SQLite's json_each accepts a trailing comma in a nonempty JSON5 array.
+proc emit_autoext_list {fp registered_modules} {
+    puts $fp "\n/* Comma-terminated entries for a JSON5 array. */"
+    set items {}
+    foreach module $registered_modules {
+        lassign $module mod_camel mod_upper
+        set item SQLITE_AUTOEXT_ITEM_$mod_upper
+        lappend items $item
+
+        puts $fp "#ifdef SQLITE_ENABLE_$mod_upper"
+        puts $fp [format {# define %s "\"%s\","} $item [string tolower $mod_upper]]
+        puts $fp "#else"
+        puts $fp "# define $item \"\""
+        puts $fp "#endif"
+    }
+
+    set continuation " \\\n    "
+    puts $fp "\n#define SQLITE_AUTOEXT_LIST$continuation[join $items $continuation]"
 }
 
 # Task 7: Generate the dispatcher source file
@@ -298,6 +324,7 @@ proc generate_dispatcher {outfile registered_modules} {
 
     puts $fp "  return rc;"
     puts $fp "}"
+    emit_autoext_list $fp $registered_modules
 
     close $fp
     puts "\nGenerated '$outfile' with dispatcher sqlite3ExtraAutoExtInit."

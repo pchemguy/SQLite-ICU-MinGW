@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -16,14 +17,41 @@ def test_full_launcher_enables_all_project_extensions(tmp_path):
     (tmp_path / "sqlite_msbuild.bat").write_text("@set SQLITE_ENABLE_\n")
     switches = {"SQLITE_ENABLE_" + p.stem.removeprefix("sqlite_ext_").upper(): "0"
                 for p in BASE.glob("sqlite_ext_*.bat")}
+    switches["SQLITE_ENABLE_ENVIRON"] = "0"
     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", launcher], cwd=tmp_path,
                             env=dict(os.environ, **switches), capture_output=True, text=True, check=True)
     for key in switches:
         assert f"{key}=1" in result.stdout.splitlines()
 
 
+@pytest.mark.parametrize("setting", [None, "0", "1", "2"])
+def test_infoschema_environment_flag(tmp_path, setting):
+    # Run the actual hook with no-op downloads and staging commands.
+    hook = "sqlite_ext_infoschema.bat"
+    shutil.copyfile(BASE / hook, tmp_path / hook)
+    (tmp_path / "download_file.bat").write_text("@exit /b 0\n")
+    (tmp_path / "tool").mkdir()
+    for tool in ("cp", "patch_sqlite_misc_autoext", "bundle_extra_src"):
+        (tmp_path / "tool" / f"{tool}.tcl").touch()
+    (tmp_path / "run.bat").write_text(
+        f"@echo off\ncall {hook} || exit /b 1\necho flags=%OPT_XTRA%\n"
+    )
+    env = dict(os.environ, NO_COLOR="1", CACHEDIR=str(tmp_path), TSRC=str(tmp_path),
+               SQLITEDIR=str(tmp_path), TOOLDIR=str(tmp_path / "tool"), TCLSH_CMD=sys.executable,
+               SQLITE_ENABLE_INFOSCHEMA="1", OPT_XTRA="-DKEEP")
+    env.pop("SQLITE_ENABLE_ENVIRON", None)
+    if setting is not None:
+        env["SQLITE_ENABLE_ENVIRON"] = setting
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/v:on", "/c", "run.bat"],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+    expected = "flags=-DKEEP -DSQLITE_ENABLE_INFOSCHEMA"
+    if setting == "1":
+        expected += " -DSQLITE_ENABLE_ENVIRON"
+    assert expected in result.stdout.splitlines()
+
+
 @pytest.mark.parametrize("selected", ["0", "1"])
-def test_project_only_dispatcher_follows_selected_sources(tmp_path, selected):
+def test_project_only_dispatcher_precedes_selected_sources(tmp_path, selected):
     harness = tmp_path / "harness with spaces"
     harness.mkdir()
     driver = harness / "stage.bat"
@@ -37,7 +65,8 @@ def test_project_only_dispatcher_follows_selected_sources(tmp_path, selected):
                             env=dict(os.environ, NO_COLOR="1", SQLITE_EXTRA="0", SELECTED=selected,
                                      TSRC=str(tmp_path)), capture_output=True, text=True, check=True)
     if selected == "1":
-        assert "demo.c" in result.stdout and "misc_ext_init.c" in result.stdout
+        sources = next(line for line in result.stdout.splitlines() if line.startswith("sources="))
+        assert sources.index("misc_ext_init.c") < sources.index("demo.c")
         assert "-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit" in result.stdout
     else:
         assert "sources=[]" in result.stdout and "options=[]" in result.stdout

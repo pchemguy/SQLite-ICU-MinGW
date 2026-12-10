@@ -41,6 +41,7 @@ Use `0` or `1`. Defaults apply when the variables are unset.
 | `USE_ZLIB`     |     `1` | Obtain and build ZLIB, or reuse it from this build. SQLite links ZLIB statically by default; collect `zlib1.dll` only if present. |
 | `SQLITE_EXTRA` |     `1` | Integrate the stock `ext\misc` modules. Any value other than `0` forces `USE_ZLIB=1`; only `1` runs the extension stage.                                                    |
 | `USE_EXTRAS`   |     `1` | Run the [project extension hooks](#project-extension-hooks) beside the driver. Setting it to `0` skips the hooks and their downloads without changing `SQLITE_EXTRA` or `USE_ZLIB`. |
+| `SQLITE_ENABLE_ENVIRON` | Unset | The [InfoSchema hook](sqlite_ext_infoschema.bat) adds `-DSQLITE_ENABLE_ENVIRON` only for the exact value `1` and only when InfoSchema is selected. |
 
 Stock and project extensions have separate switches but use the same [dispatcher](#how-extensions-enter-the-amalgamation). Each shipped project hook defaults on when `USE_EXTRAS=1`. For a custom build, explicitly disable any hook whose prerequisite you turn off; see the [switch and dependency table](#project-extension-hooks).
 
@@ -56,6 +57,9 @@ Run one launcher from its own build base:
 | [sqlite_msbuild_bare_icu_ext_extra.bat](sqlite_msbuild_bare_icu_ext_extra.bat) | Yes       | Yes  | Yes              | All bundled hooks  |
 
 Each launcher sets the group switches shown above. The full preset also sets every bundled project extension switch to `1`, overriding any inherited `0`. Use `sqlite_msbuild.bat` directly for a custom combination or an NMake target; the launchers do not forward arguments.
+
+> [!WARNING]
+> The full launcher also sets `SQLITE_ENABLE_ENVIRON=1`, overriding an inherited `0`. This exposes process variables, which may contain credentials, to stored SQL even with `trusted_schema=OFF`. It also enables SQLite binary path reporting. To omit both, set `SQLITE_ENABLE_ENVIRON=0` and call `sqlite_msbuild.bat` directly.
 
 The launchers set these variables in the calling CMD session. After running the bare launcher, for example, changing to a different build base does not turn the four group switches back on. Run a launcher in a child process (e.g. `cmd /c sqlite_msbuild_bare.bat`) to keep the current prompt unchanged, or explicitly set the switches before the next build.
 
@@ -370,8 +374,10 @@ There are two distinct jobs: put the extension's C code in `sqlite3.c`, and arra
 1. **Copy the inputs into `tsrc`.** The stock stage runs SQLite's `tool\cp.tcl` with `out\build\jimsh0.exe` to copy the selected `ext\misc` sources. Each enabled project hook later copies its own cached C source into the same workspace.
 2. **Adapt the initializers and update the dispatcher.** [patch_sqlite_misc_autoext.tcl](tool/patch_sqlite_misc_autoext.tcl) adapts loadable-extension entry points for a core build, or recognizes an existing `sqlite3<Name>Init(sqlite3*)` initializer. It writes `misc_ext_init.c`, preserving earlier registrations when a later hook runs. The generated `sqlite3ExtraAutoExtInit` calls only initializers whose `SQLITE_ENABLE_*` definitions are enabled and stops on the first error.
 3. **Bundle local includes.** [bundle_extra_src.tcl](tool/bundle_extra_src.tcl) expands literal includes that resolve to local files in `tsrc`. Bare `sqlite3.h` and `sqlite3ext.h` are not embedded again; ordinary nonlocal includes are left to the compiler. This lets the prepared C files carry their local dependencies into the amalgamation.
-4. **Assemble `EXTRA_SRC`.** The stock stage appends its modules and `misc_ext_init.c` and sets `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit`. Project hooks append their C sources and definitions. In a project-only build, the driver adds the dispatcher after the hooks, and only if a source was selected.
+4. **Assemble `EXTRA_SRC`.** The stock stage appends its modules and `misc_ext_init.c` and sets `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit`. Project hooks append their C sources and definitions. In a project-only build, the driver collects the hook sources and prepends the dispatcher when that list is nonempty. In both cases `misc_ext_init.c` precedes the project sources.
 5. **Generate and compile `sqlite3.c`.** `Makefile.msc` passes the ordered `EXTRA_SRC` list to SQLite's amalgamation generator. The extension code becomes part of the same C translation unit as SQLite; for example, RegexpMatches follows and can use the stock `regexp.c` implementation. When an application opens a connection, SQLite invokes the selected dispatcher. No separate extension DLLs or `.load` commands are needed.
+
+The dispatcher defines `SQLITE_AUTOEXT_LIST` for later sources in the amalgamation. Each defined initializer guard contributes a quoted lowercase name followed by a comma. Later patcher runs preserve the previous guard spellings. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) supplies the array brackets and the selected SQLite built-ins. Refresh an older `out\cache\SQLiteInfoSchema\src\infoschema.c` and regenerate the dispatcher together when changing formats.
 
 For an example of adapting this workflow to another extension, see [SQLiteExtensionTemplate](https://github.com/pchemguy/SQLiteExtensionTemplate). The [SQLite MSVC Build / Amalgamation Integration field note](https://github.com/pchemguy/Field-Notes/tree/main/notes/11-sqlite-msvc-build) discusses the underlying SQLite build mechanisms.
 
@@ -392,7 +398,7 @@ When `USE_EXTRAS=1`, the driver discovers and calls each project hook beside it.
 | Project extension | Hook switch | SQL interface | Build dependency |
 |---|---|---|---|
 | [ICUex](https://github.com/pchemguy/SQLiteICUex) | [`SQLITE_ENABLE_ICUEX`](sqlite_ext_icuex.bat) | `UTF_CI` and `UTF_CI_AI` collations; `str_casefold()` and `str_normalize()`. | `USE_ICU=1` supplies ICU. |
-| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](sqlite_ext_infoschema.bat) | Read-only views in the `information_schema` attachment by default. Each view reads an `infoschema_*` virtual-table module. | SQLite’s virtual-table and metadata interfaces; no external library. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](sqlite_ext_infoschema.bat) | Read-only views in the `information_schema` attachment by default. The `autoexts` view reads the compiled extension list directly. | SQLite’s virtual-table and metadata interfaces; no external library. |
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | [`SQLITE_ENABLE_PBLOB`](sqlite_ext_pblob.bat) | `pblob_pack()` and `pblob_unpack()` convert between numeric JSON arrays and binary16/binary32 BLOBs. | SQLite’s private JSON code and [FP16 headers](#fp16-headers-for-pblob); no FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | [`SQLITE_ENABLE_REGEXPMATCHES`](sqlite_ext_regexpmatches.bat) | `regexp_matches()` and `regexpi_matches()` return successive matches as a JSON array. | SQLite’s private JSON code and the stock `regexp.c` engine (`SQLITE_EXTRA=1`), which must precede this source in the amalgamation. |
 
@@ -426,6 +432,13 @@ ORDER BY name;
 ```
 
 This registration probe returns `infoschema_functions`, `infoschema_stats`, and `infoschema_tables` in order. The functional check below queries the public view with default activation settings.
+
+With default activation, `SELECT name FROM information_schema.autoexts;` lists build selections, including `icuex`, `infoschema`, `pblob` and `regexpmatches` in the full preset. The list does not track runtime loads. To verify the full launcher's environment and path features without printing environment values, run the following query. Expect `1` and the path of the loaded SQLite binary on Windows.
+
+```sql
+SELECT EXISTS (SELECT 1 FROM pragma_module_list WHERE name='infoschema_environ'),
+       infoschema_sqlite_path();
+```
 
 #### PBLOB
 
