@@ -817,10 +817,20 @@ exit /b 0
 
 :: Capture dumpbin separately so its failure cannot be masked by a pipe.
 :: Both temporary files are truncated, including after an interrupted run.
+
+set "SECTION=SQLITE_EXPORTS"
+
 dumpbin /linkermember:2 "%BUILDDIR%\libsqlite3.lib" >"%BUILDDIR%\exports.txt" || exit /b !ERRORLEVEL!
-"%TCLSH_CMD%" "%TOOLDIR%\generate_exports.tcl" <"%BUILDDIR%\exports.txt" >"%BUILDDIR%\sqlite3.def.tmp" || exit /b !ERRORLEVEL!
+"%TCLSH_CMD%" "%TOOLDIR%\generate_exports.tcl" ^
+              <"%BUILDDIR%\exports.txt" ^
+              >"%BUILDDIR%\sqlite3.def.tmp" || exit /b !ERRORLEVEL!
 move /Y "%BUILDDIR%\sqlite3.def.tmp" "%BUILDDIR%\sqlite3.def" >nul || exit /b !ERRORLEVEL!
 del /Q "%BUILDDIR%\exports.txt"
+
+echo:
+echo %INFO% ~~~~~ %SECTION% ~~~~~
+echo --------------------------------------------------------------------------------
+echo:
 exit /b 0
 :: ============================================================================
 :: ============================================================================ SQLITE_EXPORTS END
