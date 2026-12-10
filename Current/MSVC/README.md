@@ -484,7 +484,7 @@ A nonzero exit code from a hook stops the build before NMake compiles SQLite.
    nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" sqlite3.def
    ```
 
-2. **Replace `sqlite3.def`.** The harness starts the file with `EXPORTS`, runs `dumpbin /linkermember:2 libsqlite3.lib`, and writes the names that match its filter to `exports.txt`. It appends the sorted names to `sqlite3.def` and removes the temporary list. This derives the DLL export list from the customized build rather than keeping SQLite's original list.
+2. **Replace `sqlite3.def`.** `:SQLITE_EXPORTS` captures `dumpbin /linkermember:2 libsqlite3.lib` output in `exports.txt` and passes it to [generate_exports.tcl](tool/generate_exports.tcl) using the existing `jimsh0.exe`. The parser retains the harness's broad alphanumeric-prefix-and-underscore naming policy (including custom extension symbols) and additionally accepts `sqlite3[0-9A-Za-z]+Init` (case-sensitive), removes an optional leading underscore and numeric `@N` suffix, and sorts and deduplicates the normalized names case-sensitively. It writes a complete definition with an `EXPORTS` header to `sqlite3.def.tmp`, then the harness replaces `sqlite3.def`.
 3. **Run the requested build.** The final NMake invocation uses the same prepared sources. Here `%*` is the target or options passed to the main batch file; with no arguments NMake uses its default target:
 
    ```cmd
@@ -497,9 +497,9 @@ A nonzero exit code from a hook stops the build before NMake compiles SQLite.
    lib /def:"%BUILDDIR%\sqlite3.def" /out:"%BUILDDIR%\sqlite3.lib" /machine:%VSCMD_ARG_TGT_ARCH%
    ```
 
-The export list is not independently validated, and the temporary list is opened for append. After an interrupted run, do not assume the next `.def` is complete or free of stale entries.
+Both temporary files are opened for overwrite, not append. A failed `dumpbin`, a missing `sqlite3_open` in the parsed list, or a failed definition replacement aborts the build before the final NMake and import-library steps. Temporary files left by an interrupted run are not reused. The required core symbol is a sanity check, not a complete ABI validation.
 
-**x86:** selecting the x86 toolchain and generating an import library with `/machine:x86` do not verify its exports. Even on a clean build the harness filter skips a symbol spelled `_sqlite3_open`, whereas [SQLite’s own export rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1872-L1876) accepts the leading underscore and removes it. Before distributing an x86 build, use `dumpbin /exports out\bin\sqlite3.dll` to check for the public name `sqlite3_open`, then link and run an **x86** client that calls it using the packaged import library and DLL. Use the same [client check](#harness-tests) for each target you distribute.
+**x86 and x64:** `_sqlite3_open` and `sqlite3_open` both normalize to `sqlite3_open`, following the decoration handling of [SQLite's own export rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1872-L1876) without restricting exports to SQLite's built-in API prefixes. This is a symbol-list transformation, not proof that the DLL links or exports the intended ABI. Before distributing either architecture, use `dumpbin /exports out\bin\sqlite3.dll` to check for `sqlite3_open` and the expected custom exports, then link and run a matching-architecture client using the packaged import library and DLL. See [Harness tests](#harness-tests).
 
 ## Packaged artifacts
 
@@ -650,6 +650,8 @@ python -m pytest tests
 | What you want to verify | How to check it |
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks and project-hook selection. No test in this suite substitutes for building and loading your target DLL. |
+| Export parsing | `python -m pytest -q tests/test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
+| Native export smoke test | `python -m pytest -q tests/test_exports.py -k native` compiles a small C fixture, runs the actual batch export stage, checks stale-file and failure handling, builds a DLL/import library and runs a client. Run separately in initialized x86 and x64 MSVC prompts; the fixture is not a full SQLite build. The test skips when the required tools are unavailable. |
 | Per-connection SQL registration | Run the [post-build checks](#post-build-registration-checks) in the packaged shell or through the target Python interpreter. |
 | DLL interface for a target architecture | Compile a client that calls `sqlite3_open()` with `out\include\sqlite3.h`, link against `out\lib\import\sqlite3.lib`, and run it with the matching `out\bin\sqlite3.dll` and runtime dependencies. |
 
