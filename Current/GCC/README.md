@@ -134,7 +134,9 @@ readelf -d "$client_dir/static" | grep NEEDED
 
 ## Source preparation and reuse
 
-After the stock list and project hooks have registered their inputs, the [driver](./sqlite_build.sh) obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered files, configures SQLite and runs `make .target_source`. If any extension sources were selected, the ordered `EXTRA_SRC` list ends with `tsrc/misc_ext_init.c`. The sources enter the amalgamation in that order; `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` makes SQLite invoke the generated dispatcher on each new connection.
+After the stock list and project hooks have registered their inputs, the [driver](./sqlite_build.sh) obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered files, configures SQLite and runs `make .target_source`. When extensions are selected, `EXTRA_SRC` places `tsrc/misc_ext_init.c` after the stock sources and before the project sources. In a project-only build the dispatcher comes first. `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` makes SQLite call it on each new connection.
+
+The [patcher](./tool/patch_sqlite_misc_autoext.tcl) defines `SQLITE_AUTOEXT_LIST` in the dispatcher so later sources can consume it. Each defined `SQLITE_ENABLE_*` guard contributes a quoted lowercase name and a trailing comma. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) adds its selected SQLite built-ins and the array brackets, then reads the list with `json_each()`. Refresh a cached `infoschema.c` that predates this format before rebuilding.
 
 The [source helpers](./tool/sources.sh) reuse a nonempty regular file in `out/cache/` without a network request. On a miss, the download must complete with final HTTP status `200`, a declared media type other than `text/html`, and a nonempty payload. This checks headers and transfer success, not the payload’s contents. ZIP extraction separately checks for one source root with the expected files.
 
@@ -252,6 +254,8 @@ The last query should return `1 | 1`: Swedish sorts `ä` after `z`; German sorts
 | InfoSchema | Helper modules include `infoschema_functions`, `infoschema_stats`, and `infoschema_tables` | `SELECT name FROM information_schema.functions WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
 | PBLOB | `pblob_pack/1`, `pblob_pack/2`, `pblob_unpack/1` | `SELECT typeof(pblob_pack('[1,2]'));` | `blob` |
 | RegexpMatches | `regexp_matches/2`, `regexpi_matches/2` | `SELECT regexp_matches('[0-9]+', 'a12b3');` | `["12","3"]` |
+
+With InfoSchema enabled and the default attachment active, run `SELECT name FROM information_schema.autoexts;`. The full preset includes `icuex`, `infoschema`, `pblob` and `regexpmatches` alongside stock and built-in names. The list records build selections. Use the functional probes above to check registration. GCC presets leave process environment access and binary path reporting disabled.
 
 The InfoSchema probe assumes the default attachment name and view suffix with automatic activation enabled. Here `name/n` means a function with `n` arguments. Run a functional probe only for an enabled extension. For absence checks, query the matching registry (`pragma_function_list`, `pragma_collation_list` or `pragma_module_list`) with exact names; an omitted registration returns no rows. The shell can register some stock extensions itself: use a **library connection** to verify that stock modules are absent.
 

@@ -14,9 +14,11 @@ Both harnesses can build upstream SQLite with or without ICU, stock `ext/misc` m
 | Project extension | SQL interface |
 |---|---|
 | [ICUex](https://github.com/pchemguy/SQLiteICUex) | Unicode case folding, normalization and collations. |
-| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | Read-only virtual tables for SQLite metadata. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | SQL views of SQLite metadata and the build's extension list (`information_schema.autoexts`). |
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | Pack numeric JSON arrays as floating-point BLOBs and unpack them. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | Return successive regular-expression matches as a JSON array. |
+
+The [full MSVC launcher](Current/MSVC/sqlite_msbuild_bare_icu_ext_extra.bat) also enables `information_schema.environ` and `infoschema_sqlite_path()`. Stored SQL can read process environment variables, including credentials. See the [MSVC switches](Current/MSVC/README.md#switches) for a build without that access. The GCC presets leave it off.
 
 For a smaller build, see the [MSVC launchers](Current/MSVC/README.md#presets) or [GCC presets and switches](Current/GCC/README.md#presets-and-switches). To use the library with Python’s `sqlite3`, see [Windows Conda DLL replacement](Current/MSVC/README.md#use-sqlite-from-python-in-a-windows-conda-environment) or the [Linux Conda wrapper](Current/GCC/README.md#use-the-build-from-conda-python).
 

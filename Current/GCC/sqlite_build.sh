@@ -17,6 +17,7 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
+declare -i stock_count=0
 declare -a download_urls=() download_targets=()
 declare -a header_archives=() prepare_steps=() smoke_tests=()
 
@@ -276,6 +277,7 @@ add_zlib_flags() {
 # Register stock sources first, then let project hooks validate and register their inputs.
 collect_extensions() {
     if (( SQLITE_EXTRA )); then register_stock_extensions; fi
+    stock_count=${#names[@]}
     if (( USE_EXTRAS )); then load_project_hooks; fi
 }
 
@@ -302,11 +304,16 @@ load_project_hooks() {
     done
 }
 
-# Set the selected extension macros and append the dispatcher to EXTRA_SRC.
+# Publish the dispatcher macros after stock sources and before project sources.
 finalize_extension_list() {
     if (( ${#names[@]} )); then
+        local -a paths=("${names[@]/#/tsrc/}")
         options+=(-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit "${macros[@]/#/-DSQLITE_ENABLE_}")
-        extra_src=("${names[@]/#/tsrc/}" tsrc/misc_ext_init.c)
+        extra_src=(
+            "${paths[@]:0:stock_count}"
+            tsrc/misc_ext_init.c
+            "${paths[@]:stock_count}"
+        )
     fi
 }
 
