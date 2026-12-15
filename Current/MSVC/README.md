@@ -150,7 +150,7 @@ The same checks run after activation or reuse, including on a fully cached build
 | `curl.exe` | Downloads sources on a cache miss. |
 | `link.exe` | Links the DLL and shell. The resolved executable must identify as the Microsoft Incremental Linker. The helper compares its location with the active `cl.exe` toolset and detects common MSYS/Git/Conda linker collisions. |
 | Linker collision recovery | For the supported local Conda/MSYS layout, the helper may rename the conflicting `Library\usr\bin\link.exe` to `link_.exe`, resolve `link.exe` again, and require the recovered linker to be the Microsoft linker from the compiler directory. Unsupported collisions fail with guidance for manual resolution. |
-| Windows tar | `msbuild.bat` checks for `%windir%\System32\tar.exe` at that exact path even when you [switch to 7-Zip](#switching-to-7-zip). |
+| Windows tar | Extraction uses `%windir%\System32\tar.exe`. That file must exist; another `tar.exe` on `PATH` does not satisfy the check. |
 | External Tcl | `tclsh.exe` on `PATH` is reported if present. Its absence is a **warning**, not an error. The harness sets `TCLSH_CMD` to `out\build\jimsh0.exe` to run its Tcl source-preparation tools; it does not search `TCL_HOME` or modify `PATH` to locate Tcl. |
 | Conda ICU (`USE_ICU=1`) | `CONDA_PREFIX` must be set and `Library\bin` must contain a versioned `icuuc<digits>.dll`. `dumpbin /headers` checks each matching DLL's PE machine: `14C` for x86, `8664` for x64. A missing, unreadable or mismatched DLL fails verification; a match is printed with its path, machine and target. This check also runs when the staged ICU tree already exists. |
 
