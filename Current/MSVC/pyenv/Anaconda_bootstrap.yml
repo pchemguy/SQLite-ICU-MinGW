@@ -1,4 +1,4 @@
-name: pytestenv
+name: conda_bootstrap
 channels:
   - conda-forge
   - nodefaults
@@ -13,3 +13,11 @@ dependencies:
   - hatch
   - ruff
   - mypy
+  - coverage
+  - pyinstrument
+  - pyperf
+  - pytest
+  - pytest-benchmark
+  - pytest-cov
+  - pytest-asyncio
+  - pytest-timeout
