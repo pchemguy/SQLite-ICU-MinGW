@@ -104,7 +104,8 @@ The entry point forwards its arguments with `call :MAIN %*` and returns that sub
 
 - [`msbuild.bat`](msbuild.bat) runs once, before the driver selects architecture-specific settings. It [verifies the MSVC environment](#msvc-activation-and-environment-verification), attempting x64 activation first if none is active; it does not compile SQLite.
 - [`download_file.bat`](download_file.bat) takes the URL and cache filename chosen by a driver stage or hook. It reuses the cached file or downloads and validates the response before renaming the file into place; see the [download walkthrough](#download_filebat-walkthrough).
-- [`extract_archive.bat`](extract_archive.bat) takes the cached archive, destination and expected on-disk member from its caller. It reuses or extracts the tree and renames a versioned top-level directory when needed; see the [extraction walkthrough](#extract_archivebat-walkthrough).
+- [`extract_archive.bat`](extract_archive.bat) is the default Windows tar helper. Its caller supplies the cached archive, destination and expected on-disk member. It reuses or extracts the tree and renames a versioned top-level directory when needed. See the [extraction walkthrough](#extract_archivebat-walkthrough).
+- [`extract_archive_7z.bat`](extract_archive_7z.bat) provides the same four-argument interface using [7-Zip](#switching-to-7-zip).
 
 ### Stock modules and project hooks
 
@@ -149,7 +150,7 @@ The same checks run after activation or reuse, including on a fully cached build
 | `curl.exe` | Downloads sources on a cache miss. |
 | `link.exe` | Links the DLL and shell. The resolved executable must identify as the Microsoft Incremental Linker. The helper compares its location with the active `cl.exe` toolset and detects common MSYS/Git/Conda linker collisions. |
 | Linker collision recovery | For the supported local Conda/MSYS layout, the helper may rename the conflicting `Library\usr\bin\link.exe` to `link_.exe`, resolve `link.exe` again, and require the recovered linker to be the Microsoft linker from the compiler directory. Unsupported collisions fail with guidance for manual resolution. |
-| Windows tar | Extraction uses `%windir%\System32\tar.exe`. That file must exist; another `tar.exe` on `PATH` does not satisfy the check. |
+| Windows tar | `msbuild.bat` checks for `%windir%\System32\tar.exe` at that exact path even when you [switch to 7-Zip](#switching-to-7-zip). |
 | External Tcl | `tclsh.exe` on `PATH` is reported if present. Its absence is a **warning**, not an error. The harness sets `TCLSH_CMD` to `out\build\jimsh0.exe` to run its Tcl source-preparation tools; it does not search `TCL_HOME` or modify `PATH` to locate Tcl. |
 | Conda ICU (`USE_ICU=1`) | `CONDA_PREFIX` must be set and `Library\bin` must contain a versioned `icuuc<digits>.dll`. `dumpbin /headers` checks each matching DLL's PE machine: `14C` for x86, `8664` for x64. A missing, unreadable or mismatched DLL fails verification; a match is printed with its path, machine and target. This check also runs when the staged ICU tree already exists. |
 
@@ -232,6 +233,19 @@ The harness removes old `out\stdout.log` and `out\stderr.log` during setup; neit
 | List the archive using the derived glob | `"%windir%\System32\tar.exe" -tf "out\cache\zlib.tar.gz" "zlib*/win32/Makefile.msc"` |
 | Example member reported by tar | `zlib-1.3.1/win32/Makefile.msc` |
 | Rename after extraction | Rename `zlib-1.3.1` to `zlib` under `DST`. The makefile is now at the supplied flag path. |
+
+#### Switching to 7-Zip
+
+[`sqlite_msbuild.bat`](sqlite_msbuild.bat) calls `extract_archive.bat` by default. To use 7-Zip, put `7z.exe` on `PATH` and replace `extract_archive.bat` with `extract_archive_7z.bat` in `:SQLITE_EXTRACT` and `:ZLIB_EXTRACT`. Both helpers take `"NAME" "FLAG" "SRC" "DST"` in that order. The [PBLOB hook](sqlite_ext_pblob.bat) extracts FP16 separately. To switch it as well, make the same replacement in `:FP16_EXTRACT`.
+
+With `USE_ICU=1`, the build already requires an active Conda environment containing ICU. If `7z.exe` is unavailable system-wide, the simplest option on x64 is to install the [`7zip` package](https://anaconda.org/conda-forge/7zip) in that environment. Verify the executable in the same CMD session you use for the build.
+
+```cmd
+conda install conda-forge::7zip
+where 7z.exe
+```
+
+7-Zip supports a broader range of compression algorithms than Windows tar. It handles ZIP files directly, but compressed tar archives (`.tar.*`) require two steps. For `out\cache\zlib.tar.gz`, [`extract_archive_7z.bat`](extract_archive_7z.bat) first decompresses the gzip layer, leaving the `.tar` file beside the download. It then probes the `.tar` with `7z l -ba` and extracts it into `DST` with `7z x`.
 
 ### SQLite extraction
 
