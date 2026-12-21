@@ -11,12 +11,17 @@ import pytest
 BASE = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("existing", [False, True])
-def test_reject_unrecognized_initializer(tmp_path, existing):
+@pytest.fixture
+def tcl():
     jim = BASE / "out/build/jimsh0.exe"
-    tcl = str(jim) if jim.is_file() else shutil.which("tclsh")
-    if not tcl:
+    interpreter = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not interpreter:
         pytest.skip("requires jimsh0.exe or tclsh")
+    return interpreter
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_reject_unrecognized_initializer(tmp_path, tcl, existing):
     src, dst = tmp_path / "upstream.c", tmp_path / "vec1.c"
     src.write_text("/* unsupported snapshot */\n")
     if existing:
@@ -28,6 +33,54 @@ def test_reject_unrecognized_initializer(tmp_path, existing):
         assert dst.read_text() == "previous\n"
     else:
         assert not dst.exists()
+
+
+def test_stage_without_pid(tmp_path, tcl):
+    """MSVC's Jim exposes a pid wrapper without an underlying command."""
+    wrapper = tmp_path / "bootstrap.tcl"
+    wrapper.write_text("""
+proc pid {} {error {no previous command: "pid"}}
+set adapter [lindex $argv 0]
+set argv [lrange $argv 1 end]
+set argc [llength $argv]
+source $adapter
+""")
+    # The fragments validated by the adapter, without a download or compiler.
+    src, dst = tmp_path / "upstream.c", tmp_path / "vec1.c"
+    src.write_text("""
+int ecx = regs[2];
+return __builtin_cpu_supports("avx2");
+#  define initExtension initMultiExtension
+#if !defined(VEC1SIMD) || VEC1SIMD==SCALAR
+#ifndef VEC1_STATIC
+SQLITE_EXTENSION_INIT1
+#endif
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int sqlite3_extension_init(sqlite3 *db, char **pzErrMsg, const sqlite3_api_routines *pApi){
+#ifdef SQLITE_EXTENSION_INIT2
+  SQLITE_EXTENSION_INIT2(pApi);
+#endif
+  return initExtension(db, pzErrMsg, pApi);
+}
+#ifdef VEC1_STATIC
+int sqlite3_vec1_extra_init(const char *z){
+  UNUSED_PARAMETER(z);
+  sqlite3_auto_extension((void(*)(void))initExtension);
+  return SQLITE_OK;
+}
+#endif
+#endif /* !defined(VEC1SIMD) || VEC1SIMD==SCALAR */
+""")
+    occupied = tmp_path / "vec1.c.0.tmp"
+    occupied.write_text("keep")
+    for _ in range(2):
+        subprocess.run([tcl, wrapper, BASE / "tool/patch_sqlite_vec1.tcl", src, dst],
+                       check=True, timeout=15)
+        assert dst.read_text().count("int sqlite3Vec1Init(") == 1
+        assert occupied.read_text() == "keep"
+        assert list(tmp_path.glob("*.tmp")) == [occupied]
 
 
 def test_static_build_boundaries():

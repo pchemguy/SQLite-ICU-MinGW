@@ -98,9 +98,14 @@ set in [open $src r]
 set source [read $in]
 close $in
 set staged [adapt_vec1 $source]
-set tmp "$dst.[pid].tmp"
+# MSVC's bootstrap Jim has no native pid command. Reserve a sibling with
+# exclusive creation so a stale or concurrent staging file is never truncated.
+for {set n 0} {1} {incr n} {
+    set tmp "$dst.$n.tmp"
+    if {![catch {open $tmp {WRONLY CREAT EXCL}} out]} { break }
+    if {![file exists $tmp]} { error $out }
+}
 if {[catch {
-    set out [open $tmp w]
     puts -nonewline $out $staged
     close $out
     file rename -force $tmp $dst
