@@ -290,7 +290,7 @@ exit /b 0
 set "SECTION=BUILD_OPTIONS"
 
 set "SQLITE_MAKEFILE=%SQLITEDIR%\Makefile.msc"
-set "VEC1_ACTIVE="
+set "STATIC_EXTRA="
 set "SESSION=1"
 set "RBU=1"
 set "API_ARMOR=1"
@@ -759,7 +759,7 @@ for %%P in ("%~dp0sqlite_ext_*") do (
 
 set "NEED_DISPATCHER="
 if defined EXTRA_SRC (set "NEED_DISPATCHER=1")
-if defined VEC1_ACTIVE (set "NEED_DISPATCHER=1")
+if defined STATIC_EXTRA (set "NEED_DISPATCHER=1")
 if not "%SQLITE_EXTRA%"=="1" if defined NEED_DISPATCHER (
     set OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit
     
@@ -788,7 +788,7 @@ cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
 rem Both the export scan and final targets must use the same object graph.
 
-if defined VEC1_ACTIVE set "SQLITE_MAKEFILE=%TOOLDIR%\vec1.msc"
+if defined STATIC_EXTRA set "SQLITE_MAKEFILE=%TOOLDIR%\vec1.msc"
 
 nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" sqlite3.def
 if not "%ERRORLEVEL%"=="0" (

@@ -442,7 +442,7 @@ Use `set "VEC1_AVX2=0"` before the driver for a scalar-only comparison. Keep `CL
 | Step | Owner | Input and output |
 |---|---|---|
 | 1. Generate the target tree | [sqlite_msbuild.bat](sqlite_msbuild.bat) | `:SQLITE_BUILD_INIT` uses the original `Makefile.msc` for `.target_source` and SQLite's Jim interpreter. It clears the previous generated dispatcher before the first registration. |
-| 2. Select the mode | [sqlite_ext_vec1.bat](sqlite_ext_vec1.bat) | `:EXTRA_SRC_THIRD` discovers the hook. It validates the switches and runs steps 3 and 4. Only after both succeed does it publish `VEC1_ACTIVE=1` and `-DSQLITE_ENABLE_VEC1` in `OPT_XTRA`. |
+| 2. Select the mode | [sqlite_ext_vec1.bat](sqlite_ext_vec1.bat) | `:EXTRA_SRC_THIRD` discovers the hook. It validates the switches and runs steps 3 and 4. Only after both succeed does it publish `STATIC_EXTRA=1` and `-DSQLITE_ENABLE_VEC1` in `OPT_XTRA`. |
 | 3. Adapt the entry points | [patch_sqlite_vec1.tcl](tool/patch_sqlite_vec1.tcl) | The hook's staging command reads `ext\vec1\vec1.c`, checks the upstream initialization block and writes `out\build\tsrc\vec1.c`. The generic patcher can then recognize `sqlite3Vec1Init(sqlite3*)`. |
 | 4. Generate the caller | [patch_sqlite_misc_autoext.tcl](tool/patch_sqlite_misc_autoext.tcl) | The shared `misc_ext_init.c` gains the guarded declaration, call and `SQLITE_AUTOEXT_LIST` item. With stock modules off, the driver requests the dispatcher even when Vec1 is the only hook. |
 | 5. Build the objects | [vec1.msc](tool/vec1.msc) | For both final NMake calls, `:SQLITE_BUILD` supplies the wrapper via `/f` and passes `TOP` unchanged. The wrapper includes `$(TOP)\Makefile.msc` and adds prerequisites and link inputs. |
@@ -589,7 +589,7 @@ With `USE_EXTRAS=1` (the default), `:EXTRA_SRC_THIRD` calls each hook with no ar
 1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. The dispatcher quotes the hook path; SQLite’s `Makefile.msc` still requires a space-free build base.
 2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources; do not rely on the caller's current working directory.
 3. **Extend the build settings.** Append source paths to `EXTRA_SRC` and any compiler definitions to `OPT_XTRA`. Preserve entries from the stock stage and earlier hooks, and leave the updated variables in the caller's environment when the hook returns.
-4. **Arrange registration.** Update the generated dispatcher for the extension’s initializer. `:EXTRA_SRC_STOCK` adds `misc_ext_init.c` and the `SQLITE_EXTRA_AUTOEXT` definition for a stock build. Otherwise `:EXTRA_SRC_THIRD` adds them after the hooks when `EXTRA_SRC` is nonempty or `VEC1_ACTIVE` is set.
+4. **Arrange registration.** Update the generated dispatcher for the extension’s initializer. `:EXTRA_SRC_STOCK` adds `misc_ext_init.c` and the `SQLITE_EXTRA_AUTOEXT` definition for a stock build. Otherwise `:EXTRA_SRC_THIRD` adds them after the hooks when `EXTRA_SRC` is nonempty or `STATIC_EXTRA` is set.
 
 A nonzero exit code from a hook stops the build before NMake compiles SQLite.
 
