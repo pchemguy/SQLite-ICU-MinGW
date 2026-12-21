@@ -32,5 +32,10 @@ cd /d "%TSRC%" || exit /b 1
 rem Only the dispatcher belongs in EXTRA_SRC. vec1.msc compiles vec1.c.
 
 set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_VEC1"
-set "STATIC_EXTRA=1"
+if "%VEC1_AVX2%"=="1" (
+    set "STATIC_EXTRA=%STATIC_EXTRA% vec1-dispatch.lo vec1-avx2.lo"
+) else (
+    set "STATIC_EXTRA=%STATIC_EXTRA% vec1-only.lo"
+)
+set STATIC_RULES=%STATIC_RULES% /f "%TOOLDIR%\vec1.msc"
 exit /b 0

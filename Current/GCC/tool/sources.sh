@@ -41,6 +41,15 @@ add_source() {
     macros+=("$2")
 }
 
+# Register one compilation fragment and the object targets selected by its hook.
+add_static_objects() {
+    (( $# >= 2 )) || die 'add_static_objects requires a makefile and at least one object'
+    hook_inputs+=("$1")
+    make_extensions+=(-f "$1")
+    shift
+    static_objects+=("$@")
+}
+
 # Queue URL $1 for download to cache path $2 after all hooks have registered.
 register_download() {
     download_urls+=("$1")

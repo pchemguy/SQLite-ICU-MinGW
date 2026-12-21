@@ -17,7 +17,7 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
-declare -a separate_names=() hook_inputs=() make_extensions=()
+declare -a separate_names=() hook_inputs=() static_objects=() make_extensions=()
 declare -i stock_count=0
 declare -a download_urls=() download_targets=()
 declare -a header_archives=() prepare_steps=() smoke_tests=()
@@ -305,8 +305,16 @@ load_project_hooks() {
     done
 }
 
-# Publish the dispatcher macros after stock sources and before project sources.
+# Assemble static link inputs and place the dispatcher before project sources.
 finalize_extension_list() {
+    if (( ${#static_objects[@]} )); then
+        hook_inputs+=("$base/tool/static_extra.mk")
+        make_extensions=(
+            -f "$base/tool/static_extra.mk"
+            "${make_extensions[@]}"
+            "STATIC_EXTRA=${static_objects[*]}"
+        )
+    fi
     if (( ${#macros[@]} )); then
         local -a paths=("${names[@]/#/tsrc/}")
         options+=(-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit "${macros[@]/#/-DSQLITE_ENABLE_}")

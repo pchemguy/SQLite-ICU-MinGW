@@ -1,32 +1,25 @@
-# NMake entry point for the two final driver invocations. TOP is supplied
-# by sqlite_msbuild.bat. Preserve SQLite's first (default) target and recipes.
-!IF "$(VEC1_AVX2)" == "1"
-VEC1_OBJS = vec1-dispatch.lo vec1-avx2.lo
-!ELSE
-VEC1_OBJS = vec1-only.lo
-!ENDIF
-
-# Upstream consumes TLIBS in its librarian, DLL and shell commands.
-!IFDEF TLIBS
-TLIBS = $(TLIBS) $(VEC1_OBJS)
-!ELSE
-TLIBS = $(VEC1_OBJS)
-!ENDIF
-!INCLUDE "$(TOP)\Makefile.msc"
-
-# Supply prerequisites separately because TLIBS only affects command lines.
-libsqlite3.lib $(SQLITE3DLL) $(SQLITE3EXE): $(VEC1_OBJS)
-sqlite3.c: tsrc\misc_ext_init.c
+# ============================================================================
+# FILE:    vec1.msc
+# PURPOSE: Compile individual Vec1 objects from the staged tsrc\vec1.c.
+# INPUT:   SQLite's generated header, compiler macros and the adapted source.
+# USAGE:   sqlite_ext_vec1.bat appends this file to STATIC_RULES. The driver
+#          passes it to NMake with /f after static_extra.msc.
+# ROLE:    Define the three available recipes. The hook selects the scalar-only
+#          object or the dispatcher and AVX2 pair through STATIC_EXTRA.
+#          static_extra.msc handles all SQLite target dependencies and linkage.
+# ============================================================================
 
 # LTCOMPILE inherits SQLite's TCC, CRT, debug settings and per-target /Fo, /Fd.
 VEC1_FLAGS = $(CORE_CCONV_OPTS) -DSQLITE_CORE -DVEC1_STATIC
-!IF "$(VEC1_AVX2)" == "1"
+
+# Baseline implementation and CPU selection for the dual build.
 vec1-dispatch.lo: tsrc\vec1.c $(SQLITE3H)
 	$(LTCOMPILE) $(VEC1_FLAGS) -DVEC1SIMD=SCALAR -c tsrc\vec1.c
 
+# Only this implementation may require AVX2 and FMA.
 vec1-avx2.lo: tsrc\vec1.c $(SQLITE3H)
 	$(LTCOMPILE) $(VEC1_FLAGS) -DVEC1SIMD=AVX2 -arch:AVX2 -c tsrc\vec1.c
-!ELSE
+
+# Leave VEC1SIMD undefined to avoid a reference to the AVX2 bridge.
 vec1-only.lo: tsrc\vec1.c $(SQLITE3H)
 	$(LTCOMPILE) $(VEC1_FLAGS) -DVEC1_TEST_SCALAR -c tsrc\vec1.c
-!ENDIF

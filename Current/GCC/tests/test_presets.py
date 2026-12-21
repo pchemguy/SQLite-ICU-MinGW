@@ -145,7 +145,8 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
     infoschema_source = build_root / "cache/SQLiteInfoSchema/src/infoschema.c"
     was_cached = infoschema_source.is_file()
     subprocess.run([HARNESS, "--preset", preset], cwd=tmp_path, env=env, check=True)
-    assert "-DSQLITE_TRUSTED_SCHEMA=1" in (build_root / "build/build-inputs.txt").read_text().splitlines()
+    inputs = (build_root / "build/build-inputs.txt").read_text().splitlines()
+    assert "-DSQLITE_TRUSTED_SCHEMA=1" in inputs
     assert infoschema_source.is_file() == (was_cached or "infoschema" in project)
 
     # Copy only the redistributable prefix and validate its symlinks and .pc.
@@ -161,15 +162,21 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
     shell = [prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
     members = output(["ar", "t", prefix / "lib/libsqlite3.a"]).splitlines()
     objects = [name for name in members if name.startswith("vec1-")]
+    wrapper = str(HARNESS.parent / "tool/static_extra.mk")
+    rules = str(HARNESS.parent / "tool/vec1.mk")
     if "vec1" in project:
         target = output([env.get("CC", "gcc"), "-dumpmachine"]).split("-")[0]
         dual = target in {"x86_64", "i386", "i486", "i586", "i686"} and overrides.get("VEC1_AVX2") != "0"
         assert objects == (["vec1-dispatch.o", "vec1-avx2.o"] if dual else ["vec1-only.o"])
+        assert inputs.index(wrapper) < inputs.index(rules)
+        assert "STATIC_EXTRA=" + " ".join(objects) in inputs
         if not dual:
             assert "(Scalar," in sql(shell, "SELECT vec1_info()")
         assert "vec1HasAvx2" not in (build_root / "build/sqlite3.c").read_text()
     else:
         assert not objects
+        assert wrapper not in inputs and rules not in inputs
+        assert not any(line.startswith("STATIC_EXTRA=") for line in inputs)
     check_connection(shell, icu, stock, project, shell=True)
     for command in clients(prefix, tmp_path):
         check_connection(command, icu, stock, project)
@@ -207,6 +214,54 @@ int sqlite3DropinInit(sqlite3 *db){
     hook.unlink()
     subprocess.run([driver, "--preset", "full"], env=env, check=True)
     assert sql(cli, present) == "0"
+
+
+def test_static_hooks(build_root, tmp_path):
+    """Two independent hooks can supply objects without any Vec1 files."""
+    harness = tmp_path / "static hooks"
+    harness.mkdir()
+    driver = harness / HARNESS.name
+    shutil.copy2(HARNESS, driver)
+    shutil.copytree(HARNESS.parent / "tool", harness / "tool",
+                    ignore=shutil.ignore_patterns("*vec1*"))
+    for name, value in (("alpha", 17), ("beta", 25)):
+        (harness / f"{name}.c").write_text(f"""
+#include "sqlite3.h"
+static void probe(sqlite3_context *ctx, int argc, sqlite3_value **argv){{
+    sqlite3_result_int(ctx, {value});
+}}
+int sqlite3{name.title()}Init(sqlite3 *db){{
+    return sqlite3_create_function(db, "{name}_probe", 0, SQLITE_UTF8, 0, probe, 0, 0);
+}}
+""")
+        (harness / f"sqlite_ext_{name}.sh").write_text(f"""
+stage_{name}() {{ cp -- "$base/{name}.c" "$tsrc/"; }}
+prepare_steps+=(stage_{name})
+hook_inputs+=("$base/{name}.c")
+macros+=({name.upper()})
+separate_names+=({name}.c)
+add_static_objects "$base/tool/{name}.mk" {name}.o
+""")
+        (harness / f"tool/{name}.mk").write_text(
+            f"{name}.o: tsrc/{name}.c sqlite3.h\n"
+            "\t$(T.compile) -I. -fPIC -DSQLITE_CORE -c $< -o $@\n"
+        )
+
+    env = dict(os.environ, USE_EXTRAS="1", USE_ICU="0", SQLITE_EXTRA="0", OUT_DIR=str(build_root))
+    subprocess.run([driver, "--preset", "bare"], env=env, check=True)
+    prefix = build_root / "package"
+    manifest = (build_root / "build/build-inputs.txt").read_text().splitlines()
+    assert "STATIC_EXTRA=alpha.o beta.o" in manifest
+    for name in ("static_extra.mk", "alpha.mk", "beta.mk"):
+        rules = str(harness / "tool" / name)
+        assert manifest.count(rules) == 1
+        assert any(line.endswith("  " + rules) for line in manifest)
+    assert output(["ar", "t", prefix / "lib/libsqlite3.a"]).splitlines() == [
+        "sqlite3.o", "alpha.o", "beta.o"
+    ]
+    shell = [prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
+    for command in [shell, *clients(prefix, tmp_path)]:
+        assert sql(command, "SELECT alpha_probe(),beta_probe()") == "17|25"
 
 
 def verify_cached_rebuild(root, tmp_path, env):

@@ -291,6 +291,7 @@ set "SECTION=BUILD_OPTIONS"
 
 set "SQLITE_MAKEFILE=%SQLITEDIR%\Makefile.msc"
 set "STATIC_EXTRA="
+set "STATIC_RULES="
 set "SESSION=1"
 set "RBU=1"
 set "API_ARMOR=1"
@@ -788,9 +789,9 @@ cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
 rem Both the export scan and final targets must use the same object graph.
 
-if defined STATIC_EXTRA set "SQLITE_MAKEFILE=%TOOLDIR%\vec1.msc"
+if defined STATIC_EXTRA set "SQLITE_MAKEFILE=%TOOLDIR%\static_extra.msc"
 
-nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" sqlite3.def
+nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% sqlite3.def
 if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Error creating sqlite3.def
     exit /b %ERRORLEVEL%
@@ -800,7 +801,7 @@ if not "%ERRORLEVEL%"=="0" (
 
 call :SQLITE_EXPORTS || exit /b !ERRORLEVEL!
 
-nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %*
+nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% %*
 if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Error building SQLite.
     exit /b %ERRORLEVEL%

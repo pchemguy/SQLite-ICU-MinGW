@@ -20,10 +20,11 @@ if (( SQLITE_ENABLE_VEC1 )); then
     macros+=(VEC1)
     separate_names+=(vec1.c)
     prepare_steps+=(stage_vec1)
-    hook_inputs+=("$src/ext/vec1/vec1.c" "$base/tool/vec1.mk")
-    make_extensions+=(
-        -f "$base/tool/vec1.mk"
-        "VEC1_AVX2=$VEC1_AVX2"
-    )
+    hook_inputs+=("$src/ext/vec1/vec1.c")
+    if (( VEC1_AVX2 )); then
+        add_static_objects "$base/tool/vec1.mk" vec1-dispatch.o vec1-avx2.o
+    else
+        add_static_objects "$base/tool/vec1.mk" vec1-only.o
+    fi
     smoke_tests+=("SELECT vec1_cos_distance(vec1_from_json('[1,0]'),vec1_from_json('[0,1]'))=1")
 fi

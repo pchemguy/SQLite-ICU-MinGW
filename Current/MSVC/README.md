@@ -98,7 +98,7 @@ The entry point forwards its arguments with `call :MAIN %*` and returns that sub
 
 | Responsibility | What the driver does |
 |---|---|
-| Configuration and preflight | `:CORE_ENV` sets defaults, locates the Tcl tool directory and creates the output directories. After the MSVC environment check, `:BUILD_OPTIONS` initializes the Makefile settings, source list (`EXTRA_SRC`) and compiler definitions (`OPT_XTRA`). `:MAKE_DEBUG` handles diagnostic targets before any downloads. |
+| Configuration and preflight | `:CORE_ENV` sets defaults, locates the Tcl tool directory and creates the output directories. After the MSVC environment check, `:BUILD_OPTIONS` initializes the Makefile settings, source list (`EXTRA_SRC`), compiler definitions (`OPT_XTRA`), object list (`STATIC_EXTRA`) and compilation fragments (`STATIC_RULES`). `:MAKE_DEBUG` handles diagnostic targets before any downloads. |
 | Input preparation | The SQLite and ZLIB stages specify what to download and where to extract it. `:ZLIB_BUILD` uses the `zlib` target in SQLite’s `Makefile.msc`; `:ICU_CONDA` stages ICU from the active Conda environment. |
 | Extension integration | `:SQLITE_BUILD_INIT` runs `.target_source` to prepare `out\build\tsrc`. The driver then runs `:EXTRA_SRC_STOCK` for stock modules and `:EXTRA_SRC_THIRD` for project hooks, in that order when both are enabled. |
 | Build and packaging | `:SQLITE_BUILD` passes `EXTRA_SRC` to NMake with `OPT_XTRA` in the environment, derives the DLL exports from the static library and regenerates the import library. `:COLLECT_BINARIES` copies the available [artifacts](#packaged-artifacts) on a best-effort basis. |
@@ -112,7 +112,7 @@ The entry point forwards its arguments with `call :MAIN %*` and returns that sub
 
 ### Stock modules and project hooks
 
-The stock source list lives in the driver: `SQLITE_EXTRA=1` selects modules from SQLite’s `ext/misc`. Project extensions are separate: with `USE_EXTRAS=1`, `:EXTRA_SRC_THIRD` discovers `sqlite_ext_*` beside the driver and calls each hook without arguments. Each hook checks its own switch. Enabled hooks stage their inputs and extend `OPT_XTRA` in the caller’s environment. Amalgamated sources enter `EXTRA_SRC`. Vec1 registers separately compiled objects. To integrate another extension, [add a hook](#adding-a-hook); the dispatch loop stays unchanged.
+The stock source list lives in the driver: `SQLITE_EXTRA=1` selects modules from SQLite’s `ext/misc`. Project extensions are separate: with `USE_EXTRAS=1`, `:EXTRA_SRC_THIRD` discovers `sqlite_ext_*` beside the driver and calls each hook without arguments. Each hook checks its own switch. Enabled hooks stage their inputs and extend `OPT_XTRA` in the caller’s environment. Amalgamated sources enter `EXTRA_SRC`. [Static extension hooks](#static-extension-hooks) register object files and compilation rules. To integrate another extension, [add a hook](#adding-a-hook); the dispatch loop stays unchanged.
 
 | Bundled hook | Inputs it stages | What it adds to SQLite |
 |---|---|---|
@@ -405,6 +405,44 @@ SELECT sqlite_compileoption_used('EXTRA_AUTOEXT') AS dispatcher;
 
 Expect `1` when the dispatcher option was compiled in and `0` when no extension sources were selected. The compile option does not establish that a particular extension registered; use the [registration checks](#post-build-registration-checks) for that.
 
+## Static extension hooks
+
+Use a static hook for sources that need their own compiler flags or multiple compilations. The driver discovers `sqlite_ext_*.bat` hooks. Each enabled hook stages a C source, registers its initializer with the shared dispatcher, and appends its build inputs in the caller's environment. Disabled hooks contribute nothing.
+
+| Variable | Contents after all hooks run | Consumer |
+|---|---|---|
+| `EXTRA_SRC` | Ordered amalgamated source paths, including `misc_ext_init.c` when needed | SQLite's amalgamation generator |
+| `OPT_XTRA` | SQLite compiler definitions including each initializer guard | Upstream compiler settings |
+| `STATIC_EXTRA` | Space-separated object names, e.g. `alpha.lo vec1-dispatch.lo vec1-avx2.lo` | [static_extra.msc](tool/static_extra.msc) through NMake's environment |
+| `STATIC_RULES` | One `/f "path"` argument per static hook | Both final NMake invocations |
+
+`:BUILD_OPTIONS` clears the accumulators. With stock extensions disabled, either a nonempty `EXTRA_SRC` or a nonempty `STATIC_EXTRA` requests `sqlite3ExtraAutoExtInit`. The same registration path therefore works with a single static extension, several static extensions, or a mix of static and amalgamated sources.
+
+### Add an independently compiled extension
+
+Suppose `alpha.c` sits beside the driver, includes `sqlite3.h` and defines `int sqlite3AlphaInit(sqlite3 *db)`. Add `sqlite_ext_alpha.bat` beside it and `tool\alpha.msc` under the tool directory. No central list or driver change is needed.
+
+```bat
+@echo off
+if "%SQLITE_ENABLE_ALPHA%"=="0" exit /b 0
+cd /d "%TSRC%" || exit /b 1
+copy /y "%`dp0alpha.c" alpha.c >nul || exit /b 1
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c || exit /b 1
+set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ALPHA"
+set "STATIC_EXTRA=%STATIC_EXTRA% alpha.lo"
+set STATIC_RULES=%STATIC_RULES% /f "%TOOLDIR%\alpha.msc"
+exit /b 0
+```
+
+The fragment defines the selected object recipe. Use unique object names and prefix any private NMake macros with the extension name. Start each recipe with a tab.
+
+```makefile
+alpha.lo: tsrc\alpha.c $(SQLITE3H)
+	$(LTCOMPILE) $(CORE_CCONV_OPTS) -DSQLITE_CORE -c tsrc\alpha.c
+```
+
+The shared wrapper extends `TLIBS` and adds the corresponding target prerequisites once for all hooks. Each extension fragment can reuse the upstream compiler macros. Keep the staged implementation out of `EXTRA_SRC` to avoid compiling it a second time in `sqlite3.c`. [NMake supports repeated `/f` arguments](https://learn.microsoft.com/en-us/cpp/build/reference/running-nmake?view=msvc-170).
+
 ## Static Vec1 integration
 
 [Vec1](https://sqlite.org/vec1.html) comes from the same SQLite source ZIP as the core. Its scalar and AVX2 implementations share one SQL interface. The [upstream Vec1 makefile](https://github.com/sqlite/sqlite/blob/master/ext/vec1/Makefile.msc) builds a loadable DLL. Here the SQLite binaries contain the implementation, and the existing dispatcher registers it for each connection. No Python, separate Vec1 download, extension DLL or application registration call is required.
@@ -441,12 +479,39 @@ Use `set "VEC1_AVX2=0"` before the driver for a scalar-only comparison. Keep `CL
 
 | Step | Owner | Input and output |
 |---|---|---|
-| 1. Generate the target tree | [sqlite_msbuild.bat](sqlite_msbuild.bat) | `:SQLITE_BUILD_INIT` uses the original `Makefile.msc` for `.target_source` and SQLite's Jim interpreter. It clears the previous generated dispatcher before the first registration. |
-| 2. Select the mode | [sqlite_ext_vec1.bat](sqlite_ext_vec1.bat) | `:EXTRA_SRC_THIRD` discovers the hook. It validates the switches and runs steps 3 and 4. Only after both succeed does it publish `STATIC_EXTRA=1` and `-DSQLITE_ENABLE_VEC1` in `OPT_XTRA`. |
+| 1. Generate the target tree | [sqlite_msbuild.bat](sqlite_msbuild.bat) | `:SQLITE_BUILD_INIT` uses the original `Makefile.msc` for `.target_source` and SQLite's Jim interpreter. |
+| 2. Select the mode | [sqlite_ext_vec1.bat](sqlite_ext_vec1.bat) | `:EXTRA_SRC_THIRD` discovers the hook. It validates the switches and runs steps 3 and 4. After both succeed the hook appends `-DSQLITE_ENABLE_VEC1` to `OPT_XTRA`, its selected objects to `STATIC_EXTRA` and the `/f` argument for `vec1.msc` to `STATIC_RULES`. |
 | 3. Adapt the entry points | [patch_sqlite_vec1.tcl](tool/patch_sqlite_vec1.tcl) | The hook's staging command reads `ext\vec1\vec1.c`, checks the upstream initialization block and writes `out\build\tsrc\vec1.c`. The generic patcher can then recognize `sqlite3Vec1Init(sqlite3*)`. |
 | 4. Generate the caller | [patch_sqlite_misc_autoext.tcl](tool/patch_sqlite_misc_autoext.tcl) | The shared `misc_ext_init.c` gains the guarded declaration, call and `SQLITE_AUTOEXT_LIST` item. With stock modules off, the driver requests the dispatcher even when Vec1 is the only hook. |
-| 5. Build the objects | [vec1.msc](tool/vec1.msc) | For both final NMake calls, `:SQLITE_BUILD` supplies the wrapper via `/f` and passes `TOP` unchanged. The wrapper includes `$(TOP)\Makefile.msc` and adds prerequisites and link inputs. |
+| 5. Build the objects | [static_extra.msc](tool/static_extra.msc) and [vec1.msc](tool/vec1.msc) | Both NMake invocations use the same wrapper and fragments. The wrapper includes `$(TOP)\Makefile.msc` and integrates the selected objects. The Vec1 fragment defines all three recipes. Only selected objects are built. |
 | 6. Export and package | [sqlite_msbuild.bat](sqlite_msbuild.bat) | The first call builds `sqlite3.def` through `libsqlite3.lib`. The harness scans that archive and replaces the export list. The second call builds the requested targets. The driver recreates the import library and collects the usual artifacts. |
+
+### 7. Resulting build pipeline
+
+```mermaid
+flowchart TD
+    A["sqlite_msbuild.bat"] --> B["Discover extension hooks"]
+    B --> C["Amalgamated sources"]
+    B --> D["Static extension hooks"]
+    C --> E["EXTRA_SRC"]
+    C --> H["Generated dispatcher"]
+    D --> H
+    H --> E
+    D --> F["STATIC_EXTRA"]
+    D --> G["STATIC_RULES"]
+    F --> J["static_extra.msc"]
+    J -->|"Includes"| I["Upstream Makefile.msc"]
+    E --> I
+    I --> L["Compile SQLite"]
+    G --> K["Extension makefiles"]
+    F -->|"Selects targets"| K
+    K --> M["Extension objects"]
+    L --> N["Static library, DLL and shell"]
+    M --> N
+    J -->|"Adds link inputs"| N
+```
+
+The arrows show dependencies. `STATIC_EXTRA` contains **object names**. `STATIC_RULES` supplies **makefiles**. NMake reads the wrapper first, then the extension fragments. The upstream default target stays first. When no static hook registers objects, the driver uses SQLite's original makefile directly.
 
 Only `misc_ext_init.c` and any ordinary extension sources go into `EXTRA_SRC`. SQLite's `mksqlite3c.tcl` therefore emits a call to an external `sqlite3Vec1Init` in `sqlite3.c`. **An enabled amalgamation by itself is incomplete.** Use the packaged static library or link the matching Vec1 objects when compiling the generated source yourself. Putting `vec1.c` in `EXTRA_SRC` as well would duplicate the implementation and lose per-object control over code generation.
 
@@ -473,7 +538,7 @@ On each open, `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` invokes the existin
 
 ### NMake dependencies and link inputs
 
-The wrapper reuses `$(LTCOMPILE)` and `$(CORE_CCONV_OPTS)` for compatible CRT, debug, optimization and calling-convention settings. Each object depends on `tsrc\vec1.c` and `$(SQLITE3H)`. `SQLITE_CORE` keeps the generic patcher's standalone alias inactive. `VEC1_STATIC` selects direct SQLite API calls. Both defines are local to these recipes.
+The [Vec1 compilation fragment](tool/vec1.msc) reuses `$(LTCOMPILE)` and `$(CORE_CCONV_OPTS)` for compatible CRT, debug, optimization and calling-convention settings. Each object depends on `tsrc\vec1.c` and `$(SQLITE3H)`. `SQLITE_CORE` keeps the generic patcher's standalone alias inactive. `VEC1_STATIC` selects direct SQLite API calls. Both defines are local to these recipes.
 
 | Object | Additional compiler options | Symbol responsibility |
 |---|---|---|
@@ -493,7 +558,7 @@ dumpbin /exports out\bin\sqlite3.dll | findstr /i Vec1Init
 
 Expect a version string containing `Scalar` or `AVX2` and a distance of `1.0`. The dual archive contains both initializer symbols even on a scalar host. The DLL export filter selects `sqlite3Vec1Init` and excludes the internal AVX2 bridge. A scalar-only archive contains only the first initializer.
 
-If the adapter rejects a snapshot, compare its initialization and CPU detection code with the expected fragments in the Tcl tool before updating it. An older cached ZIP may lack `ext\vec1\vec1.c`. Refresh both the ZIP and the extracted tree in that case. On reuse the driver retires the previous staged Vec1 source and its generated caller before rebuilding, including when Vec1 is disabled. Keep separate bases for other configuration or architecture changes.
+If the adapter rejects a snapshot, compare its initialization and CPU detection code with the expected fragments in the Tcl tool before updating it. An older cached ZIP may lack `ext\vec1\vec1.c`. Refresh both the ZIP and the extracted tree in that case. Use separate build bases for each configuration, including a change of Vec1 mode. The driver does not invalidate previous generated sources when a hook is removed.
 
 ## Project extension hooks
 
@@ -588,7 +653,7 @@ With `USE_EXTRAS=1` (the default), `:EXTRA_SRC_THIRD` calls each hook with no ar
 
 1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. The dispatcher quotes the hook path; SQLite’s `Makefile.msc` still requires a space-free build base.
 2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources; do not rely on the caller's current working directory.
-3. **Extend the build settings.** Append source paths to `EXTRA_SRC` and any compiler definitions to `OPT_XTRA`. Preserve entries from the stock stage and earlier hooks, and leave the updated variables in the caller's environment when the hook returns.
+3. **Extend the build settings.** Append compiler definitions to `OPT_XTRA`. For amalgamated code append paths to `EXTRA_SRC`. For [static extensions](#static-extension-hooks) append objects to `STATIC_EXTRA` and makefile arguments to `STATIC_RULES`. Preserve entries from the stock stage and earlier hooks, and leave the updated variables in the caller's environment when the hook returns.
 4. **Arrange registration.** Update the generated dispatcher for the extension’s initializer. `:EXTRA_SRC_STOCK` adds `misc_ext_init.c` and the `SQLITE_EXTRA_AUTOEXT` definition for a stock build. Otherwise `:EXTRA_SRC_THIRD` adds them after the hooks when `EXTRA_SRC` is nonempty or `STATIC_EXTRA` is set.
 
 A nonzero exit code from a hook stops the build before NMake compiles SQLite.
@@ -600,14 +665,14 @@ A nonzero exit code from a hook stops the build before NMake compiles SQLite.
 1. **Build the initial definition target.** The `sqlite3.def` NMake target depends on `libsqlite3.lib`. Passing the configured source list here makes the static library available for symbol inspection:
 
    ```cmd
-   nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" sqlite3.def
+   nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% sqlite3.def
    ```
 
 2. **Replace `sqlite3.def`.** `:SQLITE_EXPORTS` captures `dumpbin /linkermember:2 libsqlite3.lib` output in `exports.txt` and passes it to [generate_exports.tcl](tool/generate_exports.tcl) using the existing `jimsh0.exe`. The parser retains the harness's broad alphanumeric-prefix-and-underscore naming policy (including custom extension symbols) and additionally accepts `sqlite3[0-9A-Za-z]+Init` (case-sensitive), removes an optional leading underscore and numeric `@N` suffix, and sorts and deduplicates the normalized names case-sensitively. It writes a complete definition with an `EXPORTS` header to `sqlite3.def.tmp`, then the harness replaces `sqlite3.def`.
 3. **Run the requested build.** The final NMake invocation uses the same prepared sources. Here `%*` is the target or options passed to the main batch file; with no arguments NMake uses its default target:
 
    ```cmd
-   nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %*
+   nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% %*
    ```
 
 4. **Regenerate the import library.** `lib.exe` uses the replacement definition file and the active MSVC target (`x86` or `x64`). Its output is `sqlite3.lib`, not the static `libsqlite3.lib` inspected in step 2:
@@ -770,7 +835,7 @@ python -m pytest tests
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks and project-hook selection. No test in this suite substitutes for building and loading your target DLL. |
 | Export parsing | `python -m pytest -q tests/test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
-| Native Vec1 integration | [test_vec1.py](tests/test_vec1.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Run `python -m pytest -q tests/test_vec1.py` in initialized x86 and x64 prompts with a space-free temporary directory. It exercises dual, scalar and disabled builds, the CLI, archive and DLL symbols, and two connections per linked client. Native cases skip without the toolchain or ZIP. |
+| Native Vec1 integration | [test_vec1.py](tests/test_vec1.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Run `python -m pytest -q tests/test_vec1.py` in initialized x86 and x64 prompts with a space-free temporary directory. Each configuration has a fresh build base. Cases cover two static hooks together, scalar Vec1 alone, disabled Vec1 and a separate hook with the Vec1 hook and fragment removed. Checks include CLI queries, archive and DLL symbols, and two connections per linked client. Native cases skip without the toolchain or ZIP. |
 | Native export smoke test | `python -m pytest -q tests/test_exports.py -k native` compiles a small C fixture, runs the actual batch export stage, checks stale-file and failure handling, builds a DLL/import library and runs a client. Run separately in initialized x86 and x64 MSVC prompts; the fixture is not a full SQLite build. The test skips when the required tools are unavailable. |
 | Per-connection SQL registration | Run the [post-build checks](#post-build-registration-checks) in the packaged shell or through the target Python interpreter. |
 | DLL interface for a target architecture | Compile a client that calls `sqlite3_open()` with `out\include\sqlite3.h`, link against `out\lib\import\sqlite3.lib`, and run it with the matching `out\bin\sqlite3.dll` and runtime dependencies. |

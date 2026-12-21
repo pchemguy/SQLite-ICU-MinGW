@@ -30,9 +30,53 @@ def test_reject_unrecognized_initializer(tmp_path, existing):
         assert not dst.exists()
 
 
+def test_static_build_boundaries():
+    """The driver and wrapper must work even if the Vec1 hook is absent."""
+    driver = (BASE / "sqlite_msbuild.bat").read_text()
+    wrapper = (BASE / "tool/static_extra.msc").read_text()
+    rules = (BASE / "tool/vec1.msc").read_text()
+    assert "vec1" not in (driver + wrapper).lower()
+    assert driver.count('/f "%SQLITE_MAKEFILE%" %STATIC_RULES%') == 2
+    assert '!INCLUDE "$(TOP)\\Makefile.msc"' in wrapper
+    assert "libsqlite3.lib $(SQLITE3DLL) $(SQLITE3EXE): $(STATIC_EXTRA)" in wrapper
+    assert all(token not in rules for token in ("!INCLUDE", "!IF", "TLIBS", "VEC1_AVX2"))
+
+
+def add_probe_hook(root):
+    """Supply a second static extension through the public hook interface."""
+    (root / "alpha.c").write_text(r"""
+#include "sqlite3.h"
+static void probe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
+    sqlite3_result_int(ctx, 42);
+}
+int sqlite3AlphaInit(sqlite3 *db){
+    return sqlite3_create_function(db, "alpha_probe", 0, SQLITE_UTF8, 0, probe, 0, 0);
+}
+""")
+    (root / "sqlite_ext_alpha.bat").write_text(r"""@echo off
+cd /d "%TSRC%" || exit /b 1
+copy /y "%~dp0alpha.c" alpha.c >nul || exit /b 1
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c || exit /b 1
+set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ALPHA"
+set "STATIC_EXTRA=%STATIC_EXTRA% alpha.lo"
+set STATIC_RULES=%STATIC_RULES% /f "%TOOLDIR%\alpha.msc"
+exit /b 0
+""")
+    (root / "tool/alpha.msc").write_text(
+        "alpha.lo: tsrc\\alpha.c $(SQLITE3H)\n"
+        "\t$(LTCOMPILE) $(CORE_CCONV_OPTS) -DSQLITE_CORE -c tsrc\\alpha.c\n"
+    )
+
+
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows MSVC")
-def test_native_vec1(tmp_path):
-    """Reuse one working tree across dual, scalar and disabled builds."""
+@pytest.mark.parametrize(("enabled", "dual", "alpha"), [
+    pytest.param("1", "1", True, id="two-hooks"),
+    pytest.param("1", "0", False, id="scalar"),
+    pytest.param("0", "0", False, id="disabled"),
+    pytest.param("0", "0", True, id="without-vec1-hook"),
+])
+def test_native_vec1(tmp_path, enabled, dual, alpha):
+    """Each selection uses an independent harness and build directory."""
     archive = BASE / "out/cache/sqlite.zip"
     if not archive.is_file() or not all(shutil.which(t) for t in ("cl", "nmake", "dumpbin")):
         pytest.skip("requires the SQLite ZIP cache and an initialized MSVC prompt")
@@ -46,17 +90,23 @@ def test_native_vec1(tmp_path):
                  "extract_archive.bat", "sqlite_ext_vec1.bat"):
         shutil.copy2(BASE / name, root)
     shutil.copytree(BASE / "tool", root / "tool")
+    if alpha:
+        add_probe_hook(root)
+        if enabled == "0":
+            (root / "sqlite_ext_vec1.bat").unlink()
+            (root / "tool/vec1.msc").unlink()
     out = root / "out"
     (root / "probe.c").write_text(r"""
 #include "sqlite3.h"
 #include <stdio.h>
-int main(void){
+int main(int argc, char **argv){
   int i;
+  if(argc!=2) return 4;
   for(i=0; i<2; ++i){
     sqlite3 *db = 0;
     sqlite3_stmt *s = 0;
     if(sqlite3_open(":memory:", &db)) return 1;
-    if(sqlite3_prepare_v2(db, "SELECT vec1_info()", -1, &s, 0)) return 2;
+    if(sqlite3_prepare_v2(db, argv[1], -1, &s, 0)) return 2;
     if(sqlite3_step(s)!=SQLITE_ROW) return 3;
     puts((const char*)sqlite3_column_text(s, 0));
     sqlite3_finalize(s);
@@ -66,26 +116,31 @@ int main(void){
   return 0;
 }
 """)
-    for enabled, dual in (("1", "1"), ("1", "0"), ("0", "0")):
-        env = dict(os.environ, USE_ICU="0", USE_ZLIB="0", USE_EXTRAS="1", SQLITE_EXTRA="0",
-                   SQLITE_ENABLE_VEC1=enabled, VEC1_AVX2=dual)
-        subprocess.run([env["COMSPEC"], "/d", "/c", "sqlite_msbuild.bat"], cwd=root,
-                       check=True, env=env, timeout=300)
-        cli = [out / "bin/sqlite3.exe", "-batch", "-init", "NUL", ":memory:"]
-        exports = (out / "lib/import/sqlite3.def").read_text().split()
-        assert ("sqlite3Vec1Init" in exports) == (enabled == "1")
-        assert "sqlite3Vec1InitAVX2" not in exports
-        lib = out / "lib/static/libsqlite3.lib"
-        symbols = subprocess.check_output(["dumpbin", "/linkermember:2", lib], text=True)
-        assert ("sqlite3Vec1InitAVX2" in symbols) == (dual == "1")
-        query = "SELECT count(*) FROM pragma_module_list WHERE name='vec1'"
-        assert subprocess.check_output([*cli, query], text=True).strip() == enabled
-        if enabled == "0":
-            continue
+    env = dict(os.environ, USE_ICU="0", USE_ZLIB="0", USE_EXTRAS="1", SQLITE_EXTRA="0",
+               SQLITE_ENABLE_VEC1=enabled, VEC1_AVX2=dual,
+               STATIC_EXTRA="stale.lo", STATIC_RULES="/f missing.msc")
+    subprocess.run([env["COMSPEC"], "/d", "/c", "sqlite_msbuild.bat"], cwd=root,
+                   check=True, env=env, timeout=300)
+    cli = [out / "bin/sqlite3.exe", "-batch", "-init", "NUL", ":memory:"]
+    exports = (out / "lib/import/sqlite3.def").read_text().split()
+    assert ("sqlite3Vec1Init" in exports) == (enabled == "1")
+    assert ("sqlite3AlphaInit" in exports) == alpha
+    assert "sqlite3Vec1InitAVX2" not in exports
+    lib = out / "lib/static/libsqlite3.lib"
+    symbols = subprocess.check_output(["dumpbin", "/linkermember:2", lib], text=True)
+    assert ("sqlite3Vec1InitAVX2" in symbols) == (dual == "1")
+    expected = {"SELECT count(*) FROM pragma_module_list WHERE name='vec1'": enabled}
+    if enabled == "1":
         info = subprocess.check_output([*cli, "SELECT vec1_info()"], text=True).strip()
         assert "(Scalar," in info or (dual == "1" and "(AVX2," in info)
-        for kind, library in (("static", lib), ("dll", out / "lib/import/sqlite3.lib")):
-            exe = out / "bin" / f"{kind}.exe"
-            subprocess.run(["cl", "/nologo", "/MT", "/Iout\\include", "probe.c", library,
-                            f"/Fe{exe}"], cwd=root, env=env, check=True)
-            assert subprocess.check_output([exe], text=True).splitlines() == [info, info]
+        expected["SELECT vec1_info()"] = info
+    if alpha:
+        expected["SELECT alpha_probe()"] = "42"
+    for query, value in expected.items():
+        assert subprocess.check_output([*cli, query], text=True).strip() == value
+    for kind, library in (("static", lib), ("dll", out / "lib/import/sqlite3.lib")):
+        exe = out / "bin" / f"{kind}.exe"
+        subprocess.run(["cl", "/nologo", "/MT", "/Iout\\include", "probe.c", library,
+                        f"/Fe{exe}"], cwd=root, env=env, check=True)
+        for query, value in expected.items():
+            assert subprocess.check_output([exe, query], text=True).splitlines() == [value, value]
