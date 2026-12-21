@@ -645,19 +645,8 @@ set "SECTION=SQLITE_BUILD_INIT"
 
 cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
-rem NMake cannot see a removed hook in EXTRA_SRC. Retire the old caller
-rem before .target_source can replace tsrc, including on a switch to bare.
-if exist "tsrc\vec1.c" (
-    if exist "sqlite3.c" del /q "sqlite3.c"
-    if exist "sqlite3.c" exit /b 1
-    del /q "tsrc\vec1.c"
-    if exist "tsrc\vec1.c" exit /b 1
-)
 nmake /nologo "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" .target_source
 set "EXIT_STATUS=%ERRORLEVEL%"
-rem The generic patcher merges registrations across calls in this run only.
-if exist "tsrc\misc_ext_init.c" del /q "tsrc\misc_ext_init.c"
-if exist "tsrc\misc_ext_init.c" exit /b 1
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~
@@ -769,8 +758,8 @@ for %%P in ("%~dp0sqlite_ext_*") do (
 )
 
 set "NEED_DISPATCHER="
-if defined EXTRA_SRC set "NEED_DISPATCHER=1"
-if defined VEC1_ACTIVE set "NEED_DISPATCHER=1"
+if defined EXTRA_SRC (set "NEED_DISPATCHER=1")
+if defined VEC1_ACTIVE (set "NEED_DISPATCHER=1")
 if not "%SQLITE_EXTRA%"=="1" if defined NEED_DISPATCHER (
     set OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit
     
@@ -798,6 +787,7 @@ set "SECTION=SQLITE_BUILD"
 cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
 rem Both the export scan and final targets must use the same object graph.
+
 if defined VEC1_ACTIVE set "SQLITE_MAKEFILE=%TOOLDIR%\vec1.msc"
 
 nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" sqlite3.def
