@@ -1,5 +1,8 @@
 @echo off
+
+
 rem Called by :EXTRA_SRC_THIRD. Publish flags to the driver's environment.
+
 if not defined SQLITE_ENABLE_VEC1 set "SQLITE_ENABLE_VEC1=1"
 if "%SQLITE_ENABLE_VEC1%"=="0" exit /b 0
 if not "%SQLITE_ENABLE_VEC1%"=="1" (
@@ -27,6 +30,7 @@ cd /d "%TSRC%" || exit /b 1
 "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" vec1.c || exit /b 1
 
 rem Only the dispatcher belongs in EXTRA_SRC. vec1.msc compiles vec1.c.
+
 set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_VEC1"
 set "VEC1_ACTIVE=1"
 exit /b 0
