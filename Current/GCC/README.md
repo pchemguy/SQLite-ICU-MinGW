@@ -3,7 +3,7 @@
 ## Overview
 
 - [`sqlite_build.sh`](./sqlite_build.sh) builds the Linux CLI, shared and static libraries, headers and pkg-config file with Bash, GCC and SQLite’s build system. Python is not required for this build.
-- The default `full` preset includes upstream ICU, the stock SQLite modules and all enabled [project extension hooks](#project-extension-hooks). Selected extensions are built into the amalgamation and registered on each new connection; applications do not need to load them separately.
+- The default `full` preset includes upstream ICU, the stock SQLite modules and all enabled [project extension hooks](#project-extension-hooks). [Vec1](#static-vec1-integration) is compiled separately. All selected extensions register on each new connection without a separate load step.
 - [`sqlite_build_conda.sh`](./sqlite_build_conda.sh) builds a preset, installs the resulting shared library in a local Conda prefix and verifies it from that prefix’s Python.
 
 ## Build
@@ -37,6 +37,8 @@ Choose a **dedicated, writable output root without spaces**. By default it is `o
 | `USE_ICU` | Enable upstream SQLite ICU functions and ICU collations. |
 | `SQLITE_EXTRA` | Integrate the stock `ext/misc` modules. The compression and SQL archive modules require zlib. |
 | `USE_EXTRAS` | Run the project hooks. Setting it to `0` skips all project downloads without disabling stock modules. |
+| `SQLITE_ENABLE_VEC1` | Enable [static Vec1](#static-vec1-integration) when project hooks run. |
+| `VEC1_AVX2` | Compile scalar and AVX2 implementations (`1`) or only scalar (`0`). |
 
 Each shipped project hook defaults on when `USE_EXTRAS=1`. Set its individual switch to `0` to omit it. If you turn off a prerequisite, explicitly turn off the hook that requires it; the driver does not silently change your selection.
 
@@ -75,6 +77,7 @@ The `main` function in [sqlite_build.sh](./sqlite_build.sh) dispatches the build
 | [Dependency helper](./tool/dependencies.sh) and [source helpers](./tool/sources.sh) | Probe the selected development packages; queue and cache downloads, unpack archives, and record source names and feature macros for the driver. |
 | [Project hooks](#project-extension-hooks) | Run after stock **registration**, before downloads. Each hook checks its own switch and registers its sources, optional preparation callbacks and smoke queries. A preparation callback runs later, after `make .target_source` creates `tsrc`. |
 | [Initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) and [include bundler](./tool/bundle_extra_src.tcl) | Work on the staged C files. The patcher generates the per-connection dispatcher; the bundler inlines local includes before Make builds the amalgamation. |
+| [Vec1 adapter](./tool/patch_sqlite_vec1.tcl) and [Make rules](./tool/vec1.mk) | Prepare one source for static compilation and add the selected objects to the archive, shared library and CLI. |
 | [Conda wrapper](./sqlite_build_conda.sh) | A separate entry point that calls the native driver and installs the published shared library into its target Python prefix. The native driver does not install into Conda. |
 
 Once compiled, the driver stages the CLI, libraries, headers and pkg-config file in a private directory. It checks the CLI version and runs the registered smoke queries **before** switching the public `out/package` link to the new generation.
@@ -158,6 +161,7 @@ A different SQLite archive digest triggers re-extraction. Changes to the recorde
 | [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | [`SQLITE_ENABLE_INFOSCHEMA`](./sqlite_ext_infoschema.sh) | Read-only SQL views of connection metadata and objects in `main`. | SQLite’s virtual-table and metadata interfaces; no external library. |
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | [`SQLITE_ENABLE_PBLOB`](./sqlite_ext_pblob.sh) | Convert between numeric JSON arrays and binary16/binary32 BLOBs. | SQLite’s private JSON code and FP16 headers staged into `tsrc`; no FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | [`SQLITE_ENABLE_REGEXPMATCHES`](./sqlite_ext_regexpmatches.sh) | Return successive regular-expression matches as a JSON array. | SQLite’s private JSON code and stock `regexp.c` (`SQLITE_EXTRA=1`), earlier in the amalgamation. |
+| [Vec1](https://sqlite.org/vec1.html) | [`SQLITE_ENABLE_VEC1`](./sqlite_ext_vec1.sh) | Vector search, virtual tables and distance functions. | SQLite's `ext/vec1/vec1.c` and the [separate object rules](#static-vec1-integration). |
 
 To add a hook, place `sqlite_ext_<name>.sh` beside the driver. With `USE_EXTRAS=1` the driver **sources every matching file** in filename order after stock registration. Each hook owns its switch, defaults and prerequisites; no driver edit is needed. Use a conditional or `return 0` to skip a disabled hook. Do not use `exit 0`: the hook runs in the driver's shell.
 
@@ -172,6 +176,77 @@ add_source "$base/demo.c" DEMO
 ```
 
 `DEMO` is the suffix, not the full define or an arbitrary label: the patcher derives `SQLITE_ENABLE_DEMO` from the initializer, and the driver checks for that guard in the generated dispatcher. Choose a unique C basename: all sources are copied into one `tsrc` directory. The driver preserves spaces in a source filename when passing the list to Make; the output root itself must still be space-free.
+
+## Static Vec1 integration
+
+### Integration plan
+
+Keep the same registration contract as the [MSVC harness](../MSVC/README.md#static-vec1-integration). SQLite generates one caller in the amalgamation. GCC compiles the implementation separately so a single x86 binary can use scalar or AVX2 code. The driver supplies the additional rules to GNU Make and publishes the same CLI, shared library and static archive as before. [Vec1](https://sqlite.org/vec1.html) comes from the SQLite source ZIP. It needs no separate download, loadable module, Python build step or additional service.
+
+| Decision | GCC implementation | MSVC counterpart |
+|---|---|---|
+| Select and stage | [sqlite_ext_vec1.sh](./sqlite_ext_vec1.sh), sourced by [sqlite_build.sh](./sqlite_build.sh) | `sqlite_ext_vec1.bat` and `sqlite_msbuild.bat` |
+| Adapt the source | [patch_sqlite_vec1.tcl](./tool/patch_sqlite_vec1.tcl) under Tcl or SQLite's Jim | Identical adapter under `jimsh0.exe` |
+| Extend the build graph | [vec1.mk](./tool/vec1.mk) read after the configured Makefile | `vec1.msc` includes `Makefile.msc` |
+| Select the optimized path | GCC CPU feature checks for AVX2 and FMA | MSVC CPUID and OS register-state checks |
+
+### Choose a mode
+
+The `full` preset enables the hook. `SQLITE_ENABLE_VEC1=0` disables just Vec1. `USE_EXTRAS=0` skips the entire project hook group. With Vec1 enabled, `VEC1_AVX2` defaults to `1` for x86 and x86-64 compiler targets and `0` elsewhere. Both switches accept `0` or `1`. Selecting AVX2 explicitly on a non-x86 target fails during hook selection.
+
+```bash
+# Dual implementation on x86, with the usual full preset.
+./sqlite_build.sh --preset full
+
+# Compare against a scalar-only distribution.
+VEC1_AVX2=0 OUT_DIR=./out-scalar ./sqlite_build.sh --preset full
+
+# Isolate Vec1 without ICU, stock modules or the external extensions.
+USE_EXTRAS=1 SQLITE_ENABLE_ICUEX=0 SQLITE_ENABLE_INFOSCHEMA=0 \
+  SQLITE_ENABLE_PBLOB=0 SQLITE_ENABLE_REGEXPMATCHES=0 \
+  OUT_DIR=./out-vec1 ./sqlite_build.sh --preset bare
+```
+
+Use baseline-safe `CFLAGS` for redistributable builds. Global `-march=native`, `-mavx2` or `-mfma` may introduce instructions before runtime dispatch. The adapter rejects a baseline that already defines `__AVX2__`.
+
+### Source preparation and registration
+
+1. The hook adds `VEC1` to `macros`, `vec1.c` to `separate_names` and a staging callback to `prepare_steps`. The manifest tracks the original C file, hook, Tcl tools, supplemental makefile and mode. Changes trigger reconfiguration. A missing staged file triggers preparation even on an otherwise warm build.
+2. After `make .target_source`, the driver selects Tcl or Jim and runs the callback. The adapter takes two paths, the original `ext/vec1/vec1.c` and the destination `build/tsrc/vec1.c`. It validates the expected upstream initializer and CPU detection code before replacing the staged copy. It preserves the dual implementation bridge and adds an FMA check. Unsupported layouts stop the build before publication.
+3. The adapter replaces the loadable and global registration block with a single baseline `sqlite3Vec1Init(sqlite3*)`. Its call to `initExtension(db, 0, 0)` follows upstream's macro redirection to `initMultiExtension` in a dual build. The AVX2 object supplies `sqlite3Vec1InitAVX2`. A scalar-only build leaves `VEC1SIMD` undefined and calls the scalar initializer directly.
+4. The generic patcher scans ordinary and separate sources together. It emits one guarded Vec1 call and one `SQLITE_AUTOEXT_LIST` entry. The driver passes `-DSQLITE_ENABLE_VEC1` and `-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` to SQLite. In the isolated example `EXTRA_SRC` contains only `tsrc/misc_ext_init.c`. The bundler skips the separate source.
+5. On each connection the dispatcher calls `sqlite3Vec1Init`. A dual build selects AVX2 when GCC reports both AVX2 and FMA available. The scalar path handles all other hosts. `vec1_info()` reports the selected path. `information_schema.autoexts` lists the module once when InfoSchema is enabled.
+
+To inspect just the staging transformation, use a scratch destination outside the build tree. Run from `Current/GCC` after source extraction.
+
+```bash
+scratch=$(mktemp -d)
+tclsh tool/patch_sqlite_vec1.tcl out/sqlite/ext/vec1/vec1.c "$scratch/vec1.c"
+```
+
+### GNU Make and linkage
+
+For an enabled build the final invocation reads `-f Makefile -f "$base/tool/vec1.mk"` and receives `VEC1_AVX2=0` or `1`. SQLite's source Makefiles and configured Makefile stay untouched. Every object depends on the staged source and `sqlite3.h`. The recipes use SQLite's `$(T.compile)` plus `-I. -fPIC -DSQLITE_CORE -DVEC1_STATIC`. These options select the generated header, position-independent code, the core initializer name and direct SQLite API calls.
+
+| Mode | Object | Additional flags |
+|---|---|---|
+| Dual, baseline and runtime selection | `vec1-dispatch.o` | `-DVEC1SIMD=SCALAR` |
+| Dual, optimized implementation | `vec1-avx2.o` | `-DVEC1SIMD=AVX2 -mavx2 -mfma` |
+| Scalar only | `vec1-only.o` | `-DVEC1_TEST_SCALAR` |
+
+The fragment extends `LIBOBJS1`, which SQLite's amalgamation-mode library recipes read through `LIBOBJ`. It also declares explicit prerequisites for `libsqlite3.a`, `libsqlite3.so` and `sqlite3` because GNU Make has already expanded the upstream target lists. That dependency ordering matters under `make -j`. The CLI compiles `shell.c` and `sqlite3.c` directly. A target-private addition to `LDFLAGS.libsqlite3` gives only that link the extra objects, ahead of the libraries.
+
+The package embeds Vec1 in all three products. A consumer linking `libsqlite3.a` gets the required archive members automatically. A consumer compiling the generated `sqlite3.c` directly must also link the corresponding Vec1 objects. The pre-publication smoke test checks cosine distance using two orthogonal vectors.
+
+### Verify the distribution
+
+```bash
+out/bin/sqlite3 :memory: "SELECT vec1_info(),vec1_cos_distance(vec1_from_json('[1,0]'),vec1_from_json('[0,1]'));"
+ar t out/lib/libsqlite3.a | grep '^vec1-'
+nm -g --defined-only out/lib/libsqlite3.a | grep sqlite3Vec1Init
+```
+
+Expect distance `1.0`. A dual archive has both objects and both initializers, even if this host selects `Scalar`. A scalar-only archive has `vec1-only.o` and just `sqlite3Vec1Init`. The [native tests](./tests/test_presets.py) exercise the module on the CLI and on independently linked static and shared clients, with a virtual table, inserted vector and distance query. They also check the disabled case, archive members and InfoSchema inventory.
 
 ## Use the build from Conda Python
 
@@ -254,8 +329,9 @@ The last query should return `1 | 1`: Swedish sorts `ä` after `z`; German sorts
 | InfoSchema | Helper modules include `infoschema_functions`, `infoschema_stats`, and `infoschema_tables` | `SELECT name FROM information_schema.functions WHERE builtin = 1 AND name = 'abs' AND narg = 1;` | `abs` |
 | PBLOB | `pblob_pack/1`, `pblob_pack/2`, `pblob_unpack/1` | `SELECT typeof(pblob_pack('[1,2]'));` | `blob` |
 | RegexpMatches | `regexp_matches/2`, `regexpi_matches/2` | `SELECT regexp_matches('[0-9]+', 'a12b3');` | `["12","3"]` |
+| Vec1 | `vec1` module and `vec1_info/0` | `SELECT vec1_cos_distance(vec1_from_json('[1,0]'),vec1_from_json('[0,1]'));` | `1.0` |
 
-With InfoSchema enabled and the default attachment active, run `SELECT name FROM information_schema.autoexts;`. The full preset includes `icuex`, `infoschema`, `pblob` and `regexpmatches` alongside stock and built-in names. The list records build selections. Use the functional probes above to check registration. GCC presets leave process environment access and binary path reporting disabled.
+With InfoSchema enabled and the default attachment active, run `SELECT name FROM information_schema.autoexts;`. The full preset includes `icuex`, `infoschema`, `pblob`, `regexpmatches` and `vec1` alongside stock and built-in names. The list records build selections. Use the functional probes above to check registration. GCC presets leave process environment access and binary path reporting disabled.
 
 The InfoSchema probe assumes the default attachment name and view suffix with automatic activation enabled. Here `name/n` means a function with `n` arguments. Run a functional probe only for an enabled extension. For absence checks, query the matching registry (`pragma_function_list`, `pragma_collation_list` or `pragma_module_list`) with exact names; an omitted registration returns no rows. The shell can register some stock extensions itself: use a **library connection** to verify that stock modules are absent.
 

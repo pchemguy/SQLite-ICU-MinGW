@@ -1,0 +1,29 @@
+# Stage the native Vec1 implementation before the dispatcher scans its initializer.
+stage_vec1() {
+    "$tcl" "$base/tool/patch_sqlite_vec1.tcl" "$src/ext/vec1/vec1.c" "$tsrc/vec1.c"
+}
+
+# Use compiler target, not build host, when choosing the default dispatch mode.
+: "${SQLITE_ENABLE_VEC1=1}"
+validate_switches SQLITE_ENABLE_VEC1
+if (( SQLITE_ENABLE_VEC1 )); then
+    case "$("$CC" -dumpmachine)" in
+        x86_64-*|i?86-*) : "${VEC1_AVX2=1}" ;;
+        *)
+            : "${VEC1_AVX2=0}"
+            if [[ $VEC1_AVX2 == 1 ]]; then
+                die 'VEC1_AVX2=1 requires an x86 or x86-64 compiler target.'
+            fi
+            ;;
+    esac
+    validate_switches VEC1_AVX2
+    macros+=(VEC1)
+    separate_names+=(vec1.c)
+    prepare_steps+=(stage_vec1)
+    hook_inputs+=("$src/ext/vec1/vec1.c" "$base/tool/vec1.mk")
+    make_extensions+=(
+        -f "$base/tool/vec1.mk"
+        "VEC1_AVX2=$VEC1_AVX2"
+    )
+    smoke_tests+=("SELECT vec1_cos_distance(vec1_from_json('[1,0]'),vec1_from_json('[0,1]'))=1")
+fi

@@ -10,7 +10,8 @@ import pytest
 HARNESS = Path(__file__).resolve().parents[1] / "sqlite_build.sh"
 CLIENT = Path(__file__).with_name("client.c")
 SWITCHES = ("USE_ICU", "SQLITE_EXTRA", "USE_EXTRAS", "SQLITE_ENABLE_ICUEX",
-            "SQLITE_ENABLE_PBLOB", "SQLITE_ENABLE_REGEXPMATCHES", "SQLITE_ENABLE_INFOSCHEMA")
+            "SQLITE_ENABLE_PBLOB", "SQLITE_ENABLE_REGEXPMATCHES", "SQLITE_ENABLE_INFOSCHEMA",
+            "SQLITE_ENABLE_VEC1", "VEC1_AVX2")
 
 # Each stock source has a distinctive registration on a library connection.
 # regexpi distinguishes ext/misc/regexp.c from upstream ICU's regexp().
@@ -25,7 +26,9 @@ PROJECT_FUNCTIONS = {
     "pblob": {("pblob_pack", 1), ("pblob_pack", 2), ("pblob_unpack", 1)},
     "regexpmatches": {("regexp_matches", 2), ("regexpi_matches", 2)},
 }
-ALL_PROJECT = frozenset(PROJECT_FUNCTIONS) | {"infoschema"}
+ALL_PROJECT = frozenset(PROJECT_FUNCTIONS) | {"infoschema", "vec1"}
+VEC1_ONLY = {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0", "SQLITE_ENABLE_PBLOB": "0",
+             "SQLITE_ENABLE_REGEXPMATCHES": "0", "SQLITE_ENABLE_INFOSCHEMA": "0"}
 
 
 def output(args, env=None):
@@ -68,6 +71,14 @@ def check_connection(command, icu, stock, project, shell=False):
         for kind, actual in (("function", functions), ("module", modules), ("collation", collations)):
             assert STOCK[kind] & actual == (STOCK[kind] if stock else set())
     assert ("icu_load_collation" in functions) == icu
+    assert ("vec1" in modules) == ("vec1" in project)
+    assert ("vec1_info" in functions) == ("vec1" in project)
+    if "vec1" in project:
+        assert sql(command, """
+            CREATE VIRTUAL TABLE v USING vec1(x);
+            INSERT INTO v VALUES(vec1_from_json('[1,0]'));
+            SELECT vec1_cos_distance(x,vec1_from_json('[0,1]'))=1 FROM v;
+        """) == "1"
     if icu:
         assert sql(command, "SELECT hex(lower('I','tr_TR'))") == "C4B1"
     assert {"UTF_CI", "UTF_CI_AI"} & collations == ({"UTF_CI", "UTF_CI_AI"} if "icuex" in project else set())
@@ -115,14 +126,18 @@ def check_connection(command, icu, stock, project, shell=False):
     pytest.param("bare-icu", {}, True, False, set(), id="bare-icu"),
     pytest.param("bare-icu-ext", {}, True, True, set(), id="bare-icu-ext"),
     pytest.param("full", {}, True, True, ALL_PROJECT, id="full"),
+    pytest.param("full", {"SQLITE_ENABLE_VEC1": "0"}, True, True, ALL_PROJECT - {"vec1"}, id="no-vec1"),
     pytest.param("full", {"SQLITE_ENABLE_ICUEX": "0"}, True, True, ALL_PROJECT - {"icuex"}, id="no-icuex"),
     pytest.param("full", {"SQLITE_ENABLE_PBLOB": "0"}, True, True, ALL_PROJECT - {"pblob"}, id="no-pblob"),
     pytest.param("full", {"SQLITE_ENABLE_REGEXPMATCHES": "0"}, True, True, ALL_PROJECT - {"regexpmatches"}, id="no-regexpmatches"),
     pytest.param("full", {"SQLITE_ENABLE_INFOSCHEMA": "0"}, True, True, ALL_PROJECT - {"infoschema"}, id="no-infoschema"),
     pytest.param("full", {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "0"},
-                 True, False, {"icuex", "pblob", "infoschema"}, id="project-only"),
+                 True, False, {"icuex", "pblob", "infoschema", "vec1"}, id="project-only"),
+    pytest.param("bare", VEC1_ONLY, False, False, {"vec1"}, id="vec1-only"),
+    pytest.param("bare", dict(VEC1_ONLY, VEC1_AVX2="0"), False, False, {"vec1"}, id="vec1-scalar"),
     pytest.param("bare", {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0", "SQLITE_ENABLE_PBLOB": "0",
-                          "SQLITE_ENABLE_REGEXPMATCHES": "0"}, False, False, {"infoschema"}, id="infoschema-only"),
+                          "SQLITE_ENABLE_REGEXPMATCHES": "0", "SQLITE_ENABLE_VEC1": "0"},
+                 False, False, {"infoschema"}, id="infoschema-only"),
 ])
 def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, project):
     env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
@@ -143,7 +158,19 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
     assert "Library soname: [libsqlite3.so.0]" in output(["readelf", "-d", library])
     assert not list((prefix / "lib").glob("libicu*")) and not list((prefix / "lib").glob("libz.*"))
 
-    check_connection([prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"], icu, stock, project, shell=True)
+    shell = [prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
+    members = output(["ar", "t", prefix / "lib/libsqlite3.a"]).splitlines()
+    objects = [name for name in members if name.startswith("vec1-")]
+    if "vec1" in project:
+        target = output([env.get("CC", "gcc"), "-dumpmachine"]).split("-")[0]
+        dual = target in {"x86_64", "i386", "i486", "i586", "i686"} and overrides.get("VEC1_AVX2") != "0"
+        assert objects == (["vec1-dispatch.o", "vec1-avx2.o"] if dual else ["vec1-only.o"])
+        if not dual:
+            assert "(Scalar," in sql(shell, "SELECT vec1_info()")
+        assert "vec1HasAvx2" not in (build_root / "build/sqlite3.c").read_text()
+    else:
+        assert not objects
+    check_connection(shell, icu, stock, project, shell=True)
     for command in clients(prefix, tmp_path):
         check_connection(command, icu, stock, project)
     if preset == "full" and not overrides:

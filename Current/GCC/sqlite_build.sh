@@ -17,6 +17,7 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
+declare -a separate_names=() hook_inputs=() make_extensions=()
 declare -i stock_count=0
 declare -a download_urls=() download_targets=()
 declare -a header_archives=() prepare_steps=() smoke_tests=()
@@ -306,7 +307,7 @@ load_project_hooks() {
 
 # Publish the dispatcher macros after stock sources and before project sources.
 finalize_extension_list() {
-    if (( ${#names[@]} )); then
+    if (( ${#macros[@]} )); then
         local -a paths=("${names[@]/#/tsrc/}")
         options+=(-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit "${macros[@]/#/-DSQLITE_ENABLE_}")
         extra_src=(
@@ -337,7 +338,7 @@ write_toolchain_inputs() {
     printf 'SQLite archive: %s\nCompiler: %s\n' "$archive_hash" "$(command -v "$CC")"
     "$CC" -dumpmachine
     "$CC" --version
-    printf '%s\n' "${configure_args[@]}" "${options[@]}" "${extra_src[@]}"
+    printf '%s\n' "${configure_args[@]}" "${options[@]}" "${extra_src[@]}" "${make_extensions[@]}"
     for var in CFLAGS CPPFLAGS LDFLAGS CPATH LIBRARY_PATH PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR; do
         printf '%s=%s\n' "$var" "${!var-}"
     done
@@ -370,7 +371,7 @@ system_zlib_available() {
 # Emit SHA-256 records for the build scripts, registered sources and header archives.
 write_input_digests() {
     sha256sum -- "$base/sqlite_build.sh" "$base"/tool/*.sh "$base"/tool/*.tcl \
-        "${hooks[@]}" "${sources[@]}" "${header_archives[@]}"
+        "${hooks[@]}" "${sources[@]}" "${header_archives[@]}" "${hook_inputs[@]}"
 }
 
 # Reconfigure on a manifest change and record inputs after all configure checks succeed.
@@ -399,8 +400,8 @@ prepare_target_sources() {
     if extensions_need_staging; then
         invalidate_extension_stamp
         copy_extension_sources
-        run_extension_prepare_hooks
         select_tcl_interpreter
+        run_extension_prepare_hooks
         generate_extension_dispatcher
         verify_dispatcher_entries
         bundle_extension_headers
@@ -417,9 +418,9 @@ prepare_target_tree() {
 # Return success when selected source files or their preparation stamp are stale.
 extensions_need_staging() {
     local staged
-    if (( ${#names[@]} == 0 )); then return 1; fi
+    if (( ${#macros[@]} == 0 )); then return 1; fi
     if [[ ! -f $extension_stamp || $build/.target_source -nt $extension_stamp ]]; then return 0; fi
-    for staged in "${extra_src[@]}"; do
+    for staged in "${extra_src[@]}" "${separate_names[@]/#/tsrc/}"; do
         if [[ ! -s $build/$staged ]]; then return 0; fi
     done
     return 1
@@ -432,6 +433,7 @@ invalidate_extension_stamp() {
 
 # Copy the selected stock and project C sources into the target tree.
 copy_extension_sources() {
+    if (( ${#sources[@]} == 0 )); then return 0; fi
     cp -- "${sources[@]}" "$tsrc/"
 }
 
@@ -454,7 +456,7 @@ select_tcl_interpreter() {
 # Patch extension initializers and generate a fresh misc_ext_init.c in the target tree.
 generate_extension_dispatcher() {
     rm -f -- "$tsrc/misc_ext_init.c"
-    (cd "$tsrc" && "$tcl" "$base/tool/patch_sqlite_misc_autoext.tcl" "${names[@]}")
+    (cd "$tsrc" && "$tcl" "$base/tool/patch_sqlite_misc_autoext.tcl" "${names[@]}" "${separate_names[@]}")
 }
 
 # Require one generated dispatcher entry for every registered build macro.
@@ -467,6 +469,7 @@ verify_dispatcher_entries() {
 
 # Inline local extension headers in the staged C sources using the selected Tcl.
 bundle_extension_headers() {
+    if (( ${#names[@]} == 0 )); then return 0; fi
     (cd "$tsrc" && BUNDLE_EXTRA_SRC_TRACE=${BUNDLE_EXTRA_SRC_TRACE:-0} "$tcl" "$base/tool/bundle_extra_src.tcl" "${names[@]}")
 }
 
@@ -479,7 +482,7 @@ mark_extensions_ready() {
 compile_sqlite() {
     # Make uses EXTRA_SRC both as prerequisites and as arguments to the Tcl generator.
     local -a make_src=("${extra_src[@]// /\\ }")
-    make_sqlite "EXTRA_SRC=${make_src[*]}" sqlite3 libsqlite3.so libsqlite3.a
+    make_sqlite -f Makefile "${make_extensions[@]}" "EXTRA_SRC=${make_src[*]}" sqlite3 libsqlite3.so libsqlite3.a
 }
 
 # Run GNU Make in the configured tree with the effective options and supplied targets.
