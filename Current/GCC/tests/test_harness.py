@@ -84,6 +84,58 @@ def test_archive_requires_complete_source_root(tmp_path):
     assert shell(script, SOURCES, archive, tmp_path / "ambiguous").returncode
 
 
+def test_file_helpers_match_msvc():
+    other = BASE.parent / "MSVC/tool"
+    if not other.exists():
+        pytest.skip("standalone GCC checkout")
+    for name in ("file_utils", "patch_sqlite_vec1", "patch_sqlite_misc_autoext", "bundle_extra_src"):
+        script = f"{name}.tcl"
+        assert (BASE / "tool" / script).read_text() == (other / script).read_text()
+
+
+def test_vec1_symlink_alias(tmp_path):
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    source = tmp_path / "input.c"
+    source.write_bytes(b"original")
+    alias = tmp_path / "alias.c"
+    alias.symlink_to(source)
+    result = subprocess.run([tcl, BASE / "tool/patch_sqlite_vec1.tcl", source, alias],
+                            cwd=tmp_path, text=True, capture_output=True, timeout=15)
+    assert result.returncode != 0 and "must differ" in result.stderr
+    assert alias.is_symlink() and source.read_bytes() == b"original"
+
+
+def test_staged_writes_and_bundling(tmp_path):
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    src = tmp_path / "demo.c"
+    original = b'#include "demo.h"\r\n/* end */\n'
+    src.write_bytes(original)
+    (tmp_path / "demo.h").write_bytes(b"#define DEMO 1\n")
+    dangling = tmp_path / "demo.c.0.tmp"
+    dangling.symlink_to("missing")
+    script = tmp_path / "fail.tcl"
+    script.write_text("""
+source [lindex $argv 0]
+with_staged_file demo.c out {
+    puts $out partial
+    error "interrupted writer"
+}
+""")
+    result = subprocess.run([tcl, script, BASE / "tool/file_utils.tcl"], cwd=tmp_path,
+                            text=True, capture_output=True, timeout=15)
+    assert result.returncode != 0 and "interrupted writer" in result.stderr
+    assert src.read_bytes() == original
+    subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", "demo.c"], cwd=tmp_path,
+                   check=True, timeout=15)
+    assert b"#define DEMO 1" in src.read_bytes() and src.read_bytes().endswith(b"/* end */\n")
+    assert dangling.is_symlink() and not dangling.exists()
+    assert list(tmp_path.glob("*.tmp*")) == [dangling]
+
+
 def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     tclsh = shutil.which("tclsh")
     if not tclsh:

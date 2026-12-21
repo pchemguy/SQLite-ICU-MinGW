@@ -130,6 +130,16 @@ The stock stage and ordinary project hooks use SQLite's `tool\cp.tcl` to copy so
 - [`patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl) adapts or recognizes extension initializers and updates `misc_ext_init.c`. Its generated C dispatcher, `sqlite3ExtraAutoExtInit`, initializes extensions when SQLite opens a connection. The batch dispatcher `:MAIN` runs only at build time.
 - [`bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) expands local C and header includes in the staged sources before SQLite’s [amalgamation step](#how-extensions-enter-the-amalgamation).
 
+All three scripts source [`file_utils.tcl`](tool/file_utils.tcl) from their own directory. **Keep the helper beside the scripts** when copying tools into a custom `TOOLDIR`. The scripts convert backslashes in `[info script]` before asking Jim for the directory. They can run from `tsrc` or another working directory without changing Tcl's search path.
+
+#### File staging and recovery
+
+1. If the Vec1 output exists, the adapter compares both complete normalized paths, folding Windows case and slash differences. It rejects an alias of the upstream file before opening an output. A clean build can create a new destination without asking Jim to normalize a missing file.
+2. `with_staged_file` reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation. It skips occupied names and needs no `pid` command. The writer must finish, flush and close the channel before installation. A failed write leaves the previous file in place.
+3. A fresh file needs one rename. For an existing file, Windows Jim removes the target of a forced rename before attempting the move. The helper therefore reserves a backup such as `vec1.c.0.tmp.orig`, moves the original there and installs the staged file without forcing the rename. Success removes the backup. Failure restores it. If restoration also fails, the error names the retained backup. Recover that file before retrying.
+
+Recovery applies to each file individually. An interrupted process or concurrent writers can still require manual recovery. Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. [`copy_here.tcl`](tool/copy_here.tcl) stages a complete file or directory before moving an existing destination aside and uses the same rollback procedure. [`generate_exports.tcl`](tool/generate_exports.tcl) reads and writes streams and has no file replacement step.
+
 The optional [Conda environment scripts](pyenv/), [harness tests](#harness-tests) and [Python DLL-path diagnostic](tool/sqlite3_dll_path.py) run separately from the build.
 
 ## MSVC activation and environment verification
@@ -834,6 +844,7 @@ python -m pytest tests
 | What you want to verify | How to check it |
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks and project-hook selection. No test in this suite substitutes for building and loading your target DLL. |
+| Tcl staging and recovery | `python -m pytest -q tests/test_file_utils.py tests/test_vec1.py -k "not native"` uses `out\build\jimsh0.exe` when available, otherwise `tclsh`. It covers backslash aliases, missing `pid`, occupied siblings, failed writes and renames, retained backups and standalone copy and replacement tools. |
 | Export parsing | `python -m pytest -q tests/test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
 | Native Vec1 integration | [test_vec1.py](tests/test_vec1.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Run `python -m pytest -q tests/test_vec1.py` in initialized x86 and x64 prompts with a space-free temporary directory. Each configuration has a fresh build base. Cases cover two static hooks together, scalar Vec1 alone, disabled Vec1 and a separate hook with the Vec1 hook and fragment removed. Checks include CLI queries, archive and DLL symbols, and two connections per linked client. Native cases skip without the toolchain or ZIP. |
 | Native export smoke test | `python -m pytest -q tests/test_exports.py -k native` compiles a small C fixture, runs the actual batch export stage, checks stale-file and failure handling, builds a DLL/import library and runs a client. Run separately in initialized x86 and x64 MSVC prompts; the fixture is not a full SQLite build. The test skips when the required tools are unavailable. |

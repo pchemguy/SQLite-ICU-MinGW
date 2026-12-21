@@ -15,9 +15,12 @@
 #   3. Add sqlite3Vec1Init after the initExtension macro redirection. Only
 #      the baseline object defines this entry point. Compile with VEC1_STATIC
 #      and SQLITE_CORE. Never append this file to the SQLite amalgamation.
-#
-# Used with SQLite's Jim or Tcl. Keep both harness copies identical.
+#   4. Reject an existing destination matching the upstream file before
+#      writing. The adjacent file_utils.tcl stages and replaces the output
+#      with rollback on Windows Jim. Run with SQLite's Jim or Tcl 8.6.
 #===============================================================================
+
+source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tcl]
 
 # Replace one known fragment or fail before publishing a partial source.
 proc replace_once {source before after} {
@@ -88,30 +91,19 @@ if {$argc != 2} {
     error "Usage: patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c>"
 }
 lassign $argv src dst
-# Jim requires an existing path for file normalize. The destination is new
-# on a clean build, so resolve its directory and append the filename.
-set target [file join [file normalize [file dirname $dst]] [file tail $dst]]
-if {[string equal -nocase [file normalize $src] $target]} {
+# Compare complete paths. Jim's dirname and tail only recognize forward
+# slashes, and Unix Jim cannot normalize a missing destination.
+if {[file exists $dst] &&
+    [path_compare_form [normalize_existing $src]] eq [path_compare_form [normalize_existing $dst]]} {
     error "The staged Vec1 destination must differ from the upstream source"
 }
 set in [open $src r]
-set source [read $in]
-close $in
-set staged [adapt_vec1 $source]
-# MSVC's bootstrap Jim has no native pid command. Reserve a sibling with
-# exclusive creation so a stale or concurrent staging file is never truncated.
-for {set n 0} {1} {incr n} {
-    set tmp "$dst.$n.tmp"
-    if {![catch {open $tmp {WRONLY CREAT EXCL}} out]} { break }
-    if {![file exists $tmp]} { error $out }
+try {
+    set staged [adapt_vec1 [read $in]]
+} finally {
+    close $in
 }
-if {[catch {
+with_staged_file $dst out {
     puts -nonewline $out $staged
-    close $out
-    file rename -force $tmp $dst
-} message]} {
-    catch {close $out}
-    catch {file delete $tmp}
-    error $message
 }
 puts "Staged Vec1 for static registration: $dst"

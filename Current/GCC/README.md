@@ -142,6 +142,16 @@ After the stock list and project hooks have registered their inputs, the [driver
 
 The [patcher](./tool/patch_sqlite_misc_autoext.tcl) defines `SQLITE_AUTOEXT_LIST` in the dispatcher so later sources can consume it. Each defined `SQLITE_ENABLE_*` guard contributes a quoted lowercase name and a trailing comma. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) adds its selected SQLite built-ins and the array brackets, then reads the list with `json_each()`. Refresh a cached `infoschema.c` that predates this format before rebuilding.
 
+### Shared Tcl file handling
+
+The Vec1 adapter, initializer patcher and include bundler source [`file_utils.tcl`](./tool/file_utils.tcl) beside the calling script, regardless of the working directory. Keep these four files together when copying the tools. The GCC input manifest hashes `tool/*.tcl`, so changing the helper invalidates a cached configuration. The scripts run under system Tcl 8.6 or SQLite's bootstrap Jim and require no native `pid` command.
+
+The adapter compares complete normalized paths when the destination exists. On Linux it preserves case and rejects a symlink back to the upstream file. A clean build skips normalization of a missing output because Unix Jim requires the path to exist.
+
+Each writer reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation, skips occupied names and closes the staged output before installation. Linux uses a same-directory rename to replace an existing file. A failed write leaves the original in place. The identical [MSVC helper](../MSVC/tool/file_utils.tcl) also handles Windows Jim's delete-before-rename behavior by retaining a backup until installation succeeds. Recovery covers individual files. The build-root lock still protects the whole preparation sequence.
+
+### Source cache
+
 The [source helpers](./tool/sources.sh) reuse a nonempty regular file in `out/cache/` without a network request. On a miss, the download must complete with final HTTP status `200`, a declared media type other than `text/html`, and a nonempty payload. This checks headers and transfer success, not the payload’s contents. ZIP extraction separately checks for one source root with the expected files.
 
 | Input | Cached location under `out/cache/` | Source |
@@ -417,7 +427,7 @@ From this directory, with Python and pytest available:
 python3 -m pytest -v ./tests
 ```
 
-- [Helper tests](./tests/test_harness.py) exercise cache, downloads, archive layout and dependency handling with local fixtures.
+- [Helper tests](./tests/test_harness.py) exercise cache, downloads, archive layout and dependency handling with local fixtures. Run `python3 -m pytest -q tests/test_harness.py -k "file_helpers or vec1_symlink or staged_writes or dispatcher"` to check parity with MSVC, source aliases, interrupted writes, occupied temporary names, include bundling and dispatcher generation without downloading SQLite.
 - [Conda wrapper tests](./tests/test_conda_wrapper.py) exercise output ownership, library replacement, loaded-path checks and rollback with a fixture interpreter and stand-ins for bootstrap and compilation. They do not download a Conda environment.
 - [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. A cold run fetches source inputs; missing development packages can trigger [APT or DNF installation](#system-dependencies). It requires the native toolchain, `pkg-config`, `ldd` and `readelf`. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact. `test_static_hooks` removes all Vec1 tools from a private harness and registers two independent static hooks. It checks both functions on all three products, the exact archive members, and tracking of all three Make fragments.
 

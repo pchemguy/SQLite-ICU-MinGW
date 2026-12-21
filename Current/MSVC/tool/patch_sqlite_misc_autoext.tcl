@@ -37,6 +37,9 @@
 #
 # USAGE:       tclsh patch_sqlite_misc_autoext.tcl <file1.c> [file2.c ...]
 #
+# FILES:       The adjacent file_utils.tcl stages each module and dispatcher
+#              separately before replacement, with rollback on Windows Jim.
+#
 # FEATURES:    - Fully Idempotent: Safe for multi-pass execution in pipelines.
 #
 # https://gemini.google.com/app/a928354bab65795e
@@ -45,6 +48,8 @@
 # ==============================================================================
 # HELPER ROUTINES: Naming Conversions
 # ==============================================================================
+
+source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tcl]
 
 # Converts snake_case to CamelCase (e.g., stmt_vtab -> StmtVtab)
 proc snake_to_camel {snake_str} {
@@ -210,6 +215,16 @@ proc patch_headers {content_var} {
     return 0
 }
 
+# Read a complete module or dispatcher before staging its replacement.
+proc read_module_text {path} {
+    set fp [open $path r]
+    try {
+        return [read $fp]
+    } finally {
+        close $fp
+    }
+}
+
 # Task 5: Orchestrate the patching of a single module
 # Returns a dict-like list {camel_name upper_name} if successful, empty if failed.
 proc process_module {filepath} {
@@ -218,9 +233,7 @@ proc process_module {filepath} {
         return {}
     }
 
-    set fp [open $filepath r]
-    set content [read $fp]
-    close $fp
+    set content [read_module_text $filepath]
 
     # 1. Init Detection & Patching
     lassign [resolve_init_function content] found init_mod mod_camel mod_upper
@@ -236,9 +249,9 @@ proc process_module {filepath} {
 
     # 3. Write back only if changes were made
     if {$init_mod || $collision_mod || $header_mod} {
-        set fp [open $filepath w]
-        puts -nonewline $fp $content
-        close $fp
+        with_staged_file $filepath fp {
+            puts -nonewline $fp $content
+        }
         puts "Patched '$filepath' (Registered as $mod_camel)"
     } else {
         puts [string cat \
@@ -255,9 +268,7 @@ proc load_existing_registry {outfile registry_var} {
     upvar 1 $registry_var registry
     
     if {[file exists $outfile]} {
-        set fp [open $outfile r]
-        set content [read $fp]
-        close $fp
+        set content [read_module_text $outfile]
         
         # Keep the original guard. Json2Text alone cannot distinguish
         # SQLITE_ENABLE_JSON2_TEXT from SQLITE_ENABLE_JSON2TEXT.
@@ -294,10 +305,8 @@ proc emit_autoext_list {fp registered_modules} {
     puts $fp "\n#define SQLITE_AUTOEXT_LIST$continuation[join $items $continuation]"
 }
 
-# Task 7: Generate the dispatcher source file
-proc generate_dispatcher {outfile registered_modules} {
-    set fp [open $outfile w]
-
+# Task 7: Stream the dispatcher to the reserved staging channel.
+proc emit_dispatcher {fp registered_modules} {
     puts $fp "/*"
     puts $fp "** Auto-generated extension initialization dispatcher."
     puts $fp "** Built as part of customized SQLite nmake build pipeline."
@@ -325,8 +334,12 @@ proc generate_dispatcher {outfile registered_modules} {
     puts $fp "  return rc;"
     puts $fp "}"
     emit_autoext_list $fp $registered_modules
+}
 
-    close $fp
+proc generate_dispatcher {outfile registered_modules} {
+    with_staged_file $outfile fp {
+        emit_dispatcher $fp $registered_modules
+    }
     puts "\nGenerated '$outfile' with dispatcher sqlite3ExtraAutoExtInit."
 }
 
