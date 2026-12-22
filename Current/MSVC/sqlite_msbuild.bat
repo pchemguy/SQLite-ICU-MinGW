@@ -12,10 +12,10 @@
 ::   project extensions via sqlite_ext_* hooks, DLL export/import-library
 ::   generation, and final artifact collection.
 ::
-::   Static hooks supply object targets in STATIC_EXTRA and additional /f
-::   arguments in STATIC_RULES. NMake reads SQLite's Makefile.msc first.
-::   The driver requests those objects before sqlite3.def and appends them
-::   to TLIBS for the librarian, DLL linker, and shell link.
+::   Static hooks set STATIC_EXTRA=1 to request the dispatcher and append
+::   their own link inputs to TLIBS. Both build calls pass STATIC_RULES
+::   after SQLite's Makefile.msc so each fragment can add prerequisites
+::   to SQLite's targets and supply its own object recipes.
 ::
 ::   Conda is the only ICU provider. Staging preserves the existing include,
 ::   library, and binary paths used by the SQLite build and packaging steps.
@@ -792,18 +792,14 @@ set "SECTION=SQLITE_BUILD"
 
 cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
-rem TLIBS supplies link inputs. Request the objects explicitly before sqlite3.def.
-
-set "TLIBS=%TLIBS% %STATIC_EXTRA%"
-
 nmake /nologo ^
     "EXTRA_SRC=%EXTRA_SRC%" ^
     "TOP=%SQLITEDIR%" ^
     /f "%SQLITE_MAKEFILE%" ^
-    %STATIC_RULES% %STATIC_EXTRA% sqlite3.def
+    %STATIC_RULES% sqlite3.def
 
 if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% Error building the selected objects or creating sqlite3.def
+    echo %ERROR% Error creating sqlite3.def
     exit /b %ERRORLEVEL%
 )
 

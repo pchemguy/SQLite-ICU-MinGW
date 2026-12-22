@@ -45,8 +45,20 @@ set argv [lrange $argv 1 end]
 set argc [llength $argv]
 source $adapter
 """)
-    # The fragments validated by the adapter, without a download or compiler.
     src, dst = tmp_path / "upstream.c", tmp_path / "vec1.c"
+    write_vec1_source(src)
+    occupied = tmp_path / "vec1.c.0.tmp"
+    occupied.write_text("keep")
+    for _ in range(2):
+        subprocess.run([tcl, wrapper, BASE / "tool/patch_sqlite_vec1.tcl", src, dst],
+                       check=True, timeout=15)
+        assert dst.read_text().count("int sqlite3Vec1Init(") == 1
+        assert occupied.read_text() == "keep"
+        assert list(tmp_path.glob("*.tmp")) == [occupied]
+
+
+def write_vec1_source(src):
+    """Write the source fragments the adapter validates, without a download or compiler."""
     src.write_text("""
 int ecx = regs[2];
 return __builtin_cpu_supports("avx2");
@@ -73,50 +85,94 @@ int sqlite3_vec1_extra_init(const char *z){
 #endif
 #endif /* !defined(VEC1SIMD) || VEC1SIMD==SCALAR */
 """)
-    occupied = tmp_path / "vec1.c.0.tmp"
-    occupied.write_text("keep")
-    for _ in range(2):
-        subprocess.run([tcl, wrapper, BASE / "tool/patch_sqlite_vec1.tcl", src, dst],
-                       check=True, timeout=15)
-        assert dst.read_text().count("int sqlite3Vec1Init(") == 1
-        assert occupied.read_text() == "keep"
-        assert list(tmp_path.glob("*.tmp")) == [occupied]
 
 
 def test_static_build_boundaries():
-    """The driver requests objects explicitly and keeps SQLite's default target."""
+    """The driver checks the dispatcher flag and passes fragments to both NMake calls."""
     driver = (BASE / "sqlite_msbuild.bat").read_text()
     assert "vec1" not in driver.lower()
     assignments = [line for line in driver.splitlines() if 'set "SQLITE_MAKEFILE=' in line]
     assert assignments == [r'set "SQLITE_MAKEFILE=%SQLITEDIR%\Makefile.msc"']
+    assert 'set "STATIC_EXTRA="' in driver
+    assert 'set "STATIC_RULES="' in driver
+    assert 'if defined STATIC_EXTRA (set "NEED_DISPATCHER=1")' in driver
 
     build = driver.split("\n:SQLITE_BUILD\n", 1)[1].split("\n:SQLITE_EXPORTS\n", 1)[0]
-    initial, final = [line for line in build.splitlines() if line.startswith("nmake ")]
+    assert "STATIC_EXTRA" not in build and "TLIBS" not in build
+    before, after = build.replace("^\n", "").split("call :SQLITE_EXPORTS")
+
+    def nmake_command(stage):
+        command, = (line for line in stage.splitlines() if line.startswith("nmake "))
+        return " ".join(command.split())
+
     inputs = '/f "%SQLITE_MAKEFILE%" %STATIC_RULES%'
-    assert initial.endswith(f"{inputs} %STATIC_EXTRA% sqlite3.def")
-    assert final.endswith(f"{inputs} %*")
-    before, after = build.split("call :SQLITE_EXPORTS")
-    assert initial in before and final in after
-    append = 'set "TLIBS=%TLIBS% %STATIC_EXTRA%"'
-    assert build.count(append) == 1
-    setup = [line.strip() for line in before.split(initial)[0].splitlines()]
-    start = setup.index("if defined STATIC_EXTRA (")
-    assert setup[start:start + 3] == ["if defined STATIC_EXTRA (", append, ")"]
+    assert nmake_command(before).endswith(f"{inputs} sqlite3.def")
+    assert nmake_command(after).endswith(f"{inputs} %*")
+
+
+def test_vec1_hook_link_inputs():
+    """One selection supplies the fragment's prerequisites and the hook's link inputs."""
+    hook = (BASE / "sqlite_ext_vec1.bat").read_text()
+    assert 'set "VEC1_OBJS=vec1-dispatch.lo vec1-avx2.lo"' in hook
+    assert 'set "VEC1_OBJS=vec1-only.lo"' in hook
+    assert 'set "STATIC_EXTRA=1"' in hook
+    assert hook.count('set "TLIBS=%TLIBS% %VEC1_OBJS%"') == 1
+    assert r'set STATIC_RULES=%STATIC_RULES% /f "%TOOLDIR%\vec1.msc"' in hook
 
 
 def test_vec1_object_rules():
-    """The fragment owns only Vec1 compilation, including its generated header input."""
-    rules = (BASE / "tool/vec1.msc").read_text()
-    targets = {line for line in rules.splitlines()
-               if line and line[0] not in "#\t " and ":" in line}
-    assert targets == {
+    """Add the selected objects as prerequisites while retaining SQLite's recipes."""
+    lines = (BASE / "tool/vec1.msc").read_text().splitlines()
+    rules = [line for line in lines if line and not line.startswith("#")]
+    targets = {line for line in rules if not line[0].isspace() and ":" in line}
+    dependency = "libsqlite3.lib $(SQLITE3DLL) $(SQLITE3EXE): $(VEC1_OBJS)"
+    assert targets == {dependency} | {
         rf"vec1-{mode}.lo: tsrc\vec1.c $(SQLITE3H)" for mode in ("only", "dispatch", "avx2")
     }
-    assert all(token not in rules for token in ("!INCLUDE", "!IF", "TLIBS", "VEC1_AVX2"))
+    assert sum(line.startswith("\t$(LTCOMPILE)") for line in rules) == 3
+    forbidden = ("!INCLUDE", "!IF", "TLIBS", "STATIC_EXTRA", "VEC1_AVX2")
+    assert all(token not in line for line in rules for token in forbidden)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows CMD")
+@pytest.mark.parametrize(("enabled", "dual", "objects"), [
+    pytest.param("1", None, "vec1-dispatch.lo vec1-avx2.lo", id="x64-default"),
+    pytest.param("1", "0", "vec1-only.lo", id="scalar"),
+    pytest.param("0", None, "", id="disabled"),
+])
+def test_native_vec1_hook(tmp_path, tcl, enabled, dual, objects):
+    """Run the real hook in CMD with inherited link inputs and an earlier fragment."""
+    src = tmp_path / "ext/vec1/vec1.c"
+    src.parent.mkdir(parents=True)
+    write_vec1_source(src)
+    hook = BASE / "sqlite_ext_vec1.bat"
+    fragment = BASE / "tool/vec1.msc"
+    env = dict(os.environ, TSRC=str(tmp_path), SQLITEDIR=str(tmp_path), TCLSH_CMD=tcl,
+               TOOLDIR=str(BASE / "tool"), VSCMD_ARG_TGT_ARCH="x64", SQLITE_ENABLE_VEC1=enabled,
+               TLIBS="inherited.obj math.lib", STATIC_RULES='/f "common.msc"')
+    for key in ("VEC1_AVX2", "VEC1_OBJS", "STATIC_EXTRA"):
+        env.pop(key, None)
+    if dual is not None:
+        env["VEC1_AVX2"] = dual
+    (tmp_path / "run.bat").write_text(
+        f'@echo off\ncall "{hook}" || exit /b 1\n'
+        'echo flag=[%STATIC_EXTRA%]\necho objects=[%VEC1_OBJS%]\n'
+        'echo inputs=[%TLIBS%]\necho rules=[%STATIC_RULES%]\n'
+    )
+    result = subprocess.run([env["COMSPEC"], "/d", "/v:on", "/c", "run.bat"], cwd=tmp_path,
+                            env=env, check=True, capture_output=True, text=True, timeout=30)
+    output = result.stdout.splitlines()
+    assert ("flag=[1]" if objects else "flag=[]") in output
+    assert f"objects=[{objects}]" in output
+    inputs = env["TLIBS"] + (" " + objects if objects else "")
+    rules = env["STATIC_RULES"] + (f' /f "{fragment}"' if objects else "")
+    assert f"inputs=[{inputs}]" in output
+    assert f"rules=[{rules}]" in output
+    assert (tmp_path / "misc_ext_init.c").exists() == bool(objects)
 
 
 def add_probe_hook(root):
-    """Supply a second static extension through the public hook interface."""
+    """Register an independent hook with its own link input and target dependencies."""
     (root / "alpha.c").write_text(r"""
 #include "sqlite3.h"
 static void probe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
@@ -127,15 +183,18 @@ int sqlite3AlphaInit(sqlite3 *db){
 }
 """)
     (root / "sqlite_ext_alpha.bat").write_text(r"""@echo off
+if "%SQLITE_ENABLE_ALPHA%"=="0" exit /b 0
 cd /d "%TSRC%" || exit /b 1
 copy /y "%~dp0alpha.c" alpha.c >nul || exit /b 1
 "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c || exit /b 1
 set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ALPHA"
-set "STATIC_EXTRA=%STATIC_EXTRA% alpha.lo"
+set "STATIC_EXTRA=1"
+set "TLIBS=%TLIBS% alpha.lo"
 set STATIC_RULES=%STATIC_RULES% /f "%TOOLDIR%\alpha.msc"
 exit /b 0
 """)
     (root / "tool/alpha.msc").write_text(
+        "libsqlite3.lib $(SQLITE3DLL) $(SQLITE3EXE): alpha.lo\n\n"
         "alpha.lo: tsrc\\alpha.c $(SQLITE3H)\n"
         "\t$(LTCOMPILE) $(CORE_CCONV_OPTS) -DSQLITE_CORE -c tsrc\\alpha.c\n"
     )
@@ -190,8 +249,8 @@ int main(int argc, char **argv){
 }
 """)
     env = dict(os.environ, USE_ICU="0", USE_ZLIB="0", USE_EXTRAS="1", SQLITE_EXTRA="0",
-               SQLITE_ENABLE_VEC1=enabled, VEC1_AVX2=dual,
-               STATIC_EXTRA="stale.lo", STATIC_RULES="/f missing.msc")
+               SQLITE_ENABLE_VEC1=enabled, VEC1_AVX2=dual, SQLITE_ENABLE_ALPHA="1",
+               STATIC_EXTRA="1", STATIC_RULES="/f missing.msc", VEC1_OBJS="stale.lo")
     env.pop("TLIBS", None)
     if alpha:
         # A caller-supplied object must survive when hooks append their own.

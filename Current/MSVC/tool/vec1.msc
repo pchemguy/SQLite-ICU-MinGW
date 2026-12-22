@@ -1,13 +1,16 @@
 # ============================================================================
 # FILE:    vec1.msc
-# PURPOSE: Compile individual Vec1 objects from the staged tsrc\vec1.c.
-# INPUT:   SQLite's generated header, compiler macros and the adapted source.
+# PURPOSE: Build the Vec1 objects required by the SQLite archive, DLL and shell.
+# INPUT:   VEC1_OBJS from the hook, the staged tsrc\vec1.c, SQLite's generated
+#          header and the compiler settings from Makefile.msc.
 # USAGE:   sqlite_ext_vec1.bat adds this file to STATIC_RULES. NMake reads
 #          it with /f after SQLite's Makefile.msc in both build invocations.
-# ROLE:    Define the three object recipes. The hook selects the scalar object
-#          or the baseline and AVX2 pair in STATIC_EXTRA. The driver requests
-#          those targets before sqlite3.def and supplies the link inputs.
+# ROLE:    Add prerequisites to the existing targets and define the three
+#          object recipes. The hook appends the selected objects to TLIBS.
+#          SQLite retains its own librarian and linker commands.
 # ============================================================================
+
+libsqlite3.lib $(SQLITE3DLL) $(SQLITE3EXE): $(VEC1_OBJS)
 
 # LTCOMPILE inherits SQLite's TCC, CRT, debug settings and per-target /Fo, /Fd.
 VEC1_FLAGS = $(CORE_CCONV_OPTS) -DSQLITE_CORE -DVEC1_STATIC
