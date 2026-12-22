@@ -17,7 +17,7 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
-declare -a separate_names=() hook_inputs=() static_objects=() make_extensions=()
+declare -a separate_names=() hook_inputs=() make_extensions=()
 declare -i stock_count=0
 declare -a download_urls=() download_targets=()
 declare -a header_archives=() prepare_steps=() smoke_tests=()
@@ -305,16 +305,9 @@ load_project_hooks() {
     done
 }
 
-# Assemble static link inputs and place the dispatcher before project sources.
+# Install the initializer guards and place the dispatcher before project sources.
+# Separately compiled extensions also register a macro, even with no other sources.
 finalize_extension_list() {
-    if (( ${#static_objects[@]} )); then
-        hook_inputs+=("$base/tool/static_extra.mk")
-        make_extensions=(
-            -f "$base/tool/static_extra.mk"
-            "${make_extensions[@]}"
-            "STATIC_EXTRA=${static_objects[*]}"
-        )
-    fi
     if (( ${#macros[@]} )); then
         local -a paths=("${names[@]/#/tsrc/}")
         options+=(-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit "${macros[@]/#/-DSQLITE_ENABLE_}")
@@ -340,7 +333,7 @@ write_build_inputs() {
     } > "$inputs"
 }
 
-# Emit the SQLite archive identity, compiler identity, flags, and search paths.
+# Record the toolchain, options, ordered Make fragments and hook assignments.
 write_toolchain_inputs() {
     local var
     printf 'SQLite archive: %s\nCompiler: %s\n' "$archive_hash" "$(command -v "$CC")"
@@ -486,7 +479,8 @@ mark_extensions_ready() {
     touch "$extension_stamp"
 }
 
-# Compile the CLI, shared library, and static archive with the selected sources.
+# Read SQLite's configured Makefile first. Each registered fragment adds its own
+# prerequisites and link inputs to the CLI, shared library and static archive.
 compile_sqlite() {
     # Make uses EXTRA_SRC both as prerequisites and as arguments to the Tcl generator.
     local -a make_src=("${extra_src[@]// /\\ }")

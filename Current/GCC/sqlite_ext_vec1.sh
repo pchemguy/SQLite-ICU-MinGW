@@ -1,9 +1,12 @@
+# Register Vec1 with the per-connection dispatcher and pass the selected objects
+# to tool/vec1.mk as one VEC1_OBJS assignment. The fragment handles all linkage.
+
 # Stage the native Vec1 implementation before the dispatcher scans its initializer.
 stage_vec1() {
     "$tcl" "$base/tool/patch_sqlite_vec1.tcl" "$src/ext/vec1/vec1.c" "$tsrc/vec1.c"
 }
 
-# Use compiler target, not build host, when choosing the default dispatch mode.
+# Choose the default dispatch mode from the compiler target.
 : "${SQLITE_ENABLE_VEC1=1}"
 validate_switches SQLITE_ENABLE_VEC1
 if (( SQLITE_ENABLE_VEC1 )); then
@@ -22,9 +25,10 @@ if (( SQLITE_ENABLE_VEC1 )); then
     prepare_steps+=(stage_vec1)
     hook_inputs+=("$src/ext/vec1/vec1.c")
     if (( VEC1_AVX2 )); then
-        add_static_objects "$base/tool/vec1.mk" vec1-dispatch.o vec1-avx2.o
+        add_static_rules "$base/tool/vec1.mk" \
+            "VEC1_OBJS=vec1-dispatch.o vec1-avx2.o"
     else
-        add_static_objects "$base/tool/vec1.mk" vec1-only.o
+        add_static_rules "$base/tool/vec1.mk" "VEC1_OBJS=vec1-only.o"
     fi
     smoke_tests+=("SELECT vec1_cos_distance(vec1_from_json('[1,0]'),vec1_from_json('[0,1]'))=1")
 fi

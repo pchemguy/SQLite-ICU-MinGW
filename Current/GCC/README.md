@@ -341,8 +341,8 @@ The `main` function in [sqlite_build.sh](./sqlite_build.sh) dispatches the build
 | [Dependency helper](./tool/dependencies.sh) and [source helpers](./tool/sources.sh) | Probe the selected development packages, queue and cache downloads, unpack archives, and record source names and feature macros for the driver. |
 | [Project hooks](#adding-a-hook) | Run after stock **registration**, before downloads. Each hook checks its own switch and registers its sources, optional preparation callbacks, and smoke queries. A preparation callback runs later, after `make .target_source` creates `tsrc`. |
 | [Initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) and [include bundler](./tool/bundle_extra_src.tcl) | Work on the staged C files. The patcher generates the per-connection dispatcher. The bundler inlines local includes before Make builds the amalgamation. |
-| [Static extension integration](./tool/static_extra.mk) | Add all selected objects to the archive, shared library, and CLI. |
-| [Vec1 adapter](./tool/patch_sqlite_vec1.tcl) and [Make rules](./tool/vec1.mk) | Stage the Vec1 implementation and define its three object recipes. |
+| [Static extension hooks](#static-extension-hooks) | Select objects and register each extension’s Make fragment and arguments. Each fragment adds prerequisites and link inputs to SQLite’s existing targets. |
+| [Vec1 adapter](./tool/patch_sqlite_vec1.tcl) and [Make fragment](./tool/vec1.mk) | Stage the Vec1 implementation, define its three object recipes, and link the selected objects into the archive, shared library, and CLI. |
 | [Conda wrapper](./sqlite_build_conda.sh) | A separate entry point that calls the native driver and installs the published shared library into its target Python prefix. The native driver does not install into Conda. |
 
 Once compiled, the driver stages the CLI, libraries, headers, and pkg-config file in a private directory. It checks the CLI version and runs the registered smoke queries **before** switching the public `out/package` link to the new generation.
@@ -369,15 +369,19 @@ The tools locate the helper from their script paths. The bundler still expects b
 
 ### Static extension hooks
 
-The driver accepts independently compiled objects from any number of hooks. Use this path when a source needs its own compiler flags or several implementations. The [MSVC harness](../MSVC/README.md#static-extension-hooks) uses the same separation between object selection, compilation, and linkage.
+Use a static hook when a source needs its own compiler flags or several implementations. The hook selects the objects. Its Make fragment defines their recipes and adds them to the SQLite targets that use them. The driver needs no extension-specific logic.
 
 | Hook input | Role |
 |---|---|
 | `macros`, `separate_names` | Register the initializer guard and staged C basename for dispatcher generation. The separate source stays outside `EXTRA_SRC`. |
 | `prepare_steps`, `hook_inputs` | Stage the source after `.target_source` and include its inputs in the build manifest. |
-| `add_static_objects RULES OBJECT...` | Append targets to `static_objects`, append the `-f` argument to `make_extensions`, and track the compilation fragment’s digest. |
+| `add_static_rules FRAGMENT [NAME=value ...]` | Append `-f FRAGMENT` and any Make variable assignments to `make_extensions`. Record the fragment in `hook_inputs` for hashing. |
 
-The [registration helper](./tool/sources.sh) preserves the order of object names. For example, enabling this hook alongside dual Vec1 passes `STATIC_EXTRA=alpha.o vec1-dispatch.o vec1-avx2.o` as one Make argument. [static_extra.mk](./tool/static_extra.mk) integrates the entire list once. When no static objects are registered, the driver omits the shared fragment and the `STATIC_EXTRA` argument.
+The [registration helper](./tool/sources.sh) preserves hook order and argument boundaries. Quote each assignment as a single argument, even when it lists multiple objects. The driver records the ordered arguments and the fragment digests in `build-inputs.txt`. Changing the selection or a registered fragment triggers [reconfiguration](#source-cache).
+
+To migrate an existing hook that passed bare object names, group them in an extension-specific assignment such as `"ALPHA_OBJS=alpha.o extra.o"`. Add the prerequisites and link inputs to the extension’s own fragment as shown in the [worked example](#add-an-independently-compiled-extension).
+
+The driver uses `macros` to decide whether to generate the dispatcher. With only static hooks enabled, `EXTRA_SRC` contains just `tsrc/misc_ext_init.c`. With no static hooks enabled, the final Make invocation reads only SQLite’s configured Makefile and the files it includes.
 
 #### Resulting build pipeline
 
@@ -388,27 +392,36 @@ flowchart TD
     B --> C
     B --> D["Static extension hooks"]
     C --> E["EXTRA_SRC"]
-    C --> H["Generated dispatcher"]
-    D --> H
+    C -->|"Initializer guards"| H["Generate dispatcher"]
+    D -->|"Initializer guards"| H
     H --> E
-    D --> F["static_objects"]
-    D --> G["make_extensions"]
-    F -->|"STATIC_EXTRA"| J["static_extra.mk"]
-    E --> I["Configured SQLite Makefile"]
-    I --> L["Compile SQLite"]
-    G --> K["Extension makefiles"]
-    J -->|"Selects prerequisites"| K
-    K --> M["Extension objects"]
-    L --> N["Static library, shared library and CLI"]
-    M --> N
-    J -->|"Adds link inputs"| N
+    D -->|"Fragments and assignments"| G["make_extensions"]
+    G --> K["Extension Make fragments"]
+    I["Configured SQLite Makefile"] -->|"Target names and flags"| K
+    I --> L["Generate sqlite3.c"]
+    E --> L
+    K -->|"Prerequisites and recipes"| M["Compile selected objects"]
+    L --> N["Compile sqlite3.o"]
+    N --> P["Static and shared libraries"]
+    M -->|"LIBOBJ"| P
+    L --> Q["CLI with shell.c"]
+    M -->|"T.link"| Q
 ```
 
-The arrows show dependencies. GNU Make reads the configured Makefile first, then the shared linkage fragment and the registered compilation fragments. Each extension supplies only its own recipes.
+GNU Make reads the configured `Makefile` first, then the registered fragments in hook order. Each fragment can therefore use SQLite’s target names and compiler settings.
 
 #### GNU Make and linkage
 
-The shared `static_extra.mk` fragment extends `LIBOBJS1`, which SQLite’s amalgamation-mode library recipes read through `LIBOBJ`. It also declares explicit prerequisites for `libsqlite3.a`, `libsqlite3.so`, and `sqlite3` because GNU Make has already expanded the upstream target lists. That dependency ordering matters under `make -j`. The CLI compiles `shell.c` and `sqlite3.c` directly. A target-private addition to `LDFLAGS.libsqlite3` gives only that link the extra objects, ahead of the libraries.
+GNU Make has already expanded SQLite’s prerequisite lists by the time it reads an extension fragment. Each fragment must therefore list its objects as prerequisites of `libsqlite3.a`, `libsqlite3.so`, and `sqlite3`. This lets `make -j` compile the objects before running any recipe that consumes them.
+
+SQLite’s recipes expand their variables later, when Make runs the commands. Each fragment appends its objects to two [target-specific variables](https://www.gnu.org/software/make/manual/html_node/Target_002dspecific.html).
+
+| Targets | Assignment | Effect |
+|---|---|---|
+| `$(libsqlite3.LIB)` and `$(libsqlite3.DLL)` | `private LIBOBJ += ...` | Append the extension objects after `sqlite3.o` in the archive and shared library. |
+| `sqlite3$(T.exe)` | `private T.link += ...` | Supply the objects to the CLI link command. The shell compiles `shell.c` and `sqlite3.c` directly. |
+
+The [`private` modifier](https://www.gnu.org/software/make/manual/html_node/Suppressing-Inheritance.html) keeps these additions out of prerequisite recipes. Using `+=` preserves earlier hooks’ inputs in registration order. For example, enabling [`alpha`](#add-an-independently-compiled-extension) alongside dual Vec1 adds `alpha.o vec1-dispatch.o vec1-avx2.o` to each target.
 
 #### Recompiling the amalgamation
 
@@ -448,13 +461,17 @@ if (( SQLITE_ENABLE_ALPHA )); then
     separate_names+=(alpha.c)
     prepare_steps+=(stage_alpha)
     hook_inputs+=("$base/alpha.c")
-    add_static_objects "$base/tool/alpha.mk" alpha.o
+    add_static_rules "$base/tool/alpha.mk" "ALPHA_OBJS=alpha.o"
 fi
 ```
 
-Add the object recipe in `tool/alpha.mk`. Each hook should use unique object names and extension-specific Make variable names. Start the recipe with a tab.
+Create `tool/alpha.mk` with the [prerequisites and link inputs](#gnu-make-and-linkage) for all three targets, followed by the object recipe. Use unique object names and extension-specific Make variables so hooks can coexist. Start the recipe with a tab.
 
 ```makefile
+$(libsqlite3.LIB) $(libsqlite3.DLL) sqlite3$(T.exe): $(ALPHA_OBJS)
+$(libsqlite3.LIB) $(libsqlite3.DLL): private LIBOBJ += $(ALPHA_OBJS)
+sqlite3$(T.exe): private T.link += $(ALPHA_OBJS)
+
 alpha.o: tsrc/alpha.c sqlite3.h
 	$(T.compile) -I. -fPIC -DSQLITE_CORE -c $< -o $@
 ```
@@ -469,13 +486,14 @@ GCC shares the registration contract of the [MSVC harness](../MSVC/README.md#sta
 |---|---|---|
 | Select and stage | [sqlite_ext_vec1.sh](./sqlite_ext_vec1.sh), sourced by [sqlite_build.sh](./sqlite_build.sh) | `sqlite_ext_vec1.bat` and `sqlite_msbuild.bat` |
 | Adapt the source | [patch_sqlite_vec1.tcl](./tool/patch_sqlite_vec1.tcl) under Tcl or SQLite’s Jim | Identical adapter under `jimsh0.exe` |
-| Extend the build graph | [static_extra.mk](./tool/static_extra.mk) follows the configured Makefile | `static_extra.msc` includes `Makefile.msc` |
-| Compile selected objects | [vec1.mk](./tool/vec1.mk) | `vec1.msc` |
+| Register the fragment | `add_static_rules` registers `-f` and the `VEC1_OBJS` assignment. GNU Make reads `vec1.mk` after the configured `Makefile`. | The hook sets `VEC1_OBJS` in the environment. NMake reads `vec1.msc` through `STATIC_RULES` after `Makefile.msc`. |
+| Declare prerequisites and compile | [vec1.mk](./tool/vec1.mk) adds the selected objects to the archive, shared library, and CLI prerequisites | [vec1.msc](../MSVC/tool/vec1.msc) adds them to the archive, DLL, and shell prerequisites |
+| Supply link inputs | The fragment appends `$(VEC1_OBJS)` to `LIBOBJ` for the libraries and `T.link` for the CLI | The [hook](../MSVC/sqlite_ext_vec1.bat) appends `%VEC1_OBJS%` to the inherited `TLIBS` |
 | Select the optimized path | GCC CPU feature checks for AVX2 and FMA | MSVC CPUID and OS register-state checks |
 
 #### Vec1 staging and dispatch
 
-[`sqlite_ext_vec1.sh`](./sqlite_ext_vec1.sh) resolves the [mode](#choose-a-vec1-mode) before Make runs. It adds `VEC1` to `macros`, `vec1.c` to `separate_names`, a callback to `prepare_steps`, and the selected targets through `add_static_objects`. The manifest tracks the original C file, hook, Tcl tools, shared and extension-specific makefiles, and ordered object list.
+[`sqlite_ext_vec1.sh`](./sqlite_ext_vec1.sh) resolves the [mode](#choose-a-vec1-mode) before Make runs. It adds `VEC1` to `macros`, `vec1.c` to `separate_names`, and a staging callback to `prepare_steps`. It registers `vec1.mk` and the selected `VEC1_OBJS` assignment with `add_static_rules`. The manifest tracks the original C file, hook, Tcl tools, fragment, and ordered object list.
 
 After `make .target_source`, the callback runs [the adapter](./tool/patch_sqlite_vec1.tcl) on the original `ext/vec1/vec1.c`. It validates the expected upstream initializer and CPU detection code before replacing `build/tsrc/vec1.c`. An unsupported snapshot stops preparation before publication.
 
@@ -500,7 +518,9 @@ scratch=$(mktemp -d)
 
 #### Vec1 compilation rules
 
-For dual Vec1 alone, the final invocation includes `-f Makefile -f "$base/tool/static_extra.mk" -f "$base/tool/vec1.mk" "STATIC_EXTRA=vec1-dispatch.o vec1-avx2.o"`. The hook resolves `VEC1_AVX2` before invoking Make. The compilation fragment declares all three recipes, and Make builds the selected prerequisites. SQLite’s source Makefiles and configured Makefile stay untouched. Every object depends on the staged source and `sqlite3.h`. The recipes use SQLite’s `$(T.compile)` plus `-I. -fPIC -DSQLITE_CORE -DVEC1_STATIC`. These options select the generated header, position-independent code, the core initializer name, and direct SQLite API calls.
+For dual Vec1 alone, the final invocation includes `-f Makefile -f "$base/tool/vec1.mk" "VEC1_OBJS=vec1-dispatch.o vec1-avx2.o"`. A scalar-only build uses `"VEC1_OBJS=vec1-only.o"`. The [fragment](./tool/vec1.mk) defines all three recipes and uses the same selection for [prerequisites and link inputs](#gnu-make-and-linkage). SQLite’s source Makefiles and configured Makefile stay untouched.
+
+Every object depends on `tsrc/vec1.c` and `sqlite3.h`. The recipes use SQLite’s `$(T.compile)` plus `-I. -fPIC -DSQLITE_CORE -DVEC1_STATIC`. These options select the generated header, position-independent code, the core initializer name, and direct SQLite API calls.
 
 | Mode | Object | Additional flags |
 |---|---|---|
@@ -513,10 +533,12 @@ For dual Vec1 alone, the final invocation includes `-f Makefile -f "$base/tool/s
 From this directory with Python and pytest available, run the focused [helper tests](./tests/test_harness.py) without downloading SQLite.
 
 ```bash
-python3 -m pytest -q -rs tests/test_harness.py -k "file_helpers or vec1_symlink or staged_writes or dispatcher"
+python3 -m pytest -q -rs tests/test_harness.py -k "static_rules or file_helpers or vec1_symlink or staged_writes or dispatcher"
 ```
 
-These check parity with MSVC, source aliases, interrupted writes, occupied temporary names, include bundling, and dispatcher generation. The alias and staging tests look for `tclsh` or `jimsh` on `PATH`. The dispatcher test requires `tclsh`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
+The static hook tests check argument boundaries and fragment order. They load `vec1.mk` into a small GNU Make fixture to check the prerequisites and link inputs of each target, including the order of objects supplied by two hooks. They also verify that the link settings stay local to the target.
+
+The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, include bundling, and dispatcher generation. The alias and staging tests look for `tclsh` or `jimsh` on `PATH`. The dispatcher test requires `tclsh`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
 
 > [!IMPORTANT]
 > The full suite performs native builds. A cold run downloads sources. Missing packages can trigger automatic APT or DNF installation, including `sudo` for ordinary users and an APT index refresh. Provide the native toolchain, `pkg-config`, `ldd`, and `readelf`.
@@ -527,6 +549,6 @@ python3 -m pytest -v -rs ./tests
 
 - [Helper tests](./tests/test_harness.py) also exercise cache, downloads, archive layout, and dependency handling with local fixtures.
 - [Conda wrapper tests](./tests/test_conda_wrapper.py) exercise output ownership, library replacement, loaded-path checks, and rollback with a fixture interpreter and stand-ins for bootstrap and compilation. They do not download a Conda environment.
-- [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact. `test_static_hooks` removes all Vec1 tools from a private harness and registers two independent static hooks. It checks both functions on all three products, the exact archive members, and tracking of all three Make fragments.
+- [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact. `test_static_hooks` removes all Vec1 tools from a private harness and registers independent `alpha` and `beta` hooks. It checks both functions on all three products, the exact archive members, and the order, assignments, and digests of both Make fragments in the manifest.
 
 Pass `--build-root ./out-tests` to retain the native test cache and last build between runs. Give the tests a **dedicated** root, not your working `out`. The suite publishes several presets there and finishes with a different hook selection. The published package is not restored to your previous build.

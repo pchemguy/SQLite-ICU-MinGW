@@ -41,13 +41,17 @@ add_source() {
     macros+=("$2")
 }
 
-# Register one compilation fragment and the object targets selected by its hook.
-add_static_objects() {
-    (( $# >= 2 )) || die 'add_static_objects requires a makefile and at least one object'
-    hook_inputs+=("$1")
-    make_extensions+=(-f "$1")
+# Register a Make fragment ($1) and its optional NAME=value arguments in hook order.
+# The manifest records the fragment digest and each argument, including spaces.
+add_static_rules() {
+    (( $# >= 1 )) || die 'add_static_rules requires a makefile'
+    local rules=$1
     shift
-    static_objects+=("$@")
+    hook_inputs+=("$rules")
+    make_extensions+=(
+        -f "$rules"
+        "$@"
+    )
 }
 
 # Queue URL $1 for download to cache path $2 after all hooks have registered.

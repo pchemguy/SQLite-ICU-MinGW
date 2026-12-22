@@ -19,6 +19,56 @@ def shell(script, *args, env=None):
                            "test", *map(str, args)], env=env, capture_output=True, text=True)
 
 
+def test_static_rules_preserve_arguments_and_order():
+    """Track each fragment and keep a space-separated object list in one argument."""
+    result = shell(r'''
+source "$1"
+hook_inputs=(alpha.c)
+make_extensions=()
+add_static_rules "my hooks/alpha.mk" "ALPHA_OBJS=alpha.o extra.o" "ALPHA_MODE=1"
+add_static_rules "my hooks/beta.mk"
+printf '%s\n' "${hook_inputs[@]}" "${make_extensions[@]}"
+''', SOURCES)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "alpha.c", "my hooks/alpha.mk", "my hooks/beta.mk",
+        "-f", "my hooks/alpha.mk", "ALPHA_OBJS=alpha.o extra.o", "ALPHA_MODE=1",
+        "-f", "my hooks/beta.mk",
+    ]
+
+
+@pytest.mark.parametrize("target", ["sqlite3", "libsqlite3.a", "libsqlite3.so"])
+def test_static_rules_vec1_link_order(tmp_path, target):
+    """Inspect the real Vec1 fragment after an earlier hook, one target at a time."""
+    (tmp_path / "tsrc").mkdir()
+    for path in ("tsrc/vec1.c", "sqlite3.h", "alpha.o"):
+        (tmp_path / path).touch()
+    # Print the variables visible to object recipes and to the final target.
+    (tmp_path / "Makefile").write_text(r"""
+libsqlite3.LIB = libsqlite3.a
+libsqlite3.DLL = libsqlite3.so
+LIBOBJ = sqlite3.o
+T.link = gcc
+T.compile = echo $@ / $(LIBOBJ) / $(T.link) /
+libsqlite3.a libsqlite3.so sqlite3: alpha.o
+libsqlite3.a libsqlite3.so: private LIBOBJ += alpha.o
+sqlite3: private T.link += alpha.o
+libsqlite3.a libsqlite3.so sqlite3:
+	echo $@ / $(LIBOBJ) / $(T.link) / $^
+""")
+    objects = "vec1-dispatch.o vec1-avx2.o"
+    output = subprocess.check_output(
+        ["make", "-s", "--no-print-directory", "-f", "Makefile", "-f", BASE / "tool/vec1.mk",
+         f"VEC1_OBJS={objects}", target], cwd=tmp_path, text=True, timeout=15,
+    ).splitlines()
+    assert sorted(line.split(" / ")[0] for line in output[:-1]) == sorted(objects.split())
+    assert all(line.split(" / ")[1:3] == ["sqlite3.o", "gcc"] for line in output[:-1])
+    inputs = f"alpha.o {objects}"
+    library = "sqlite3.o" if target == "sqlite3" else f"sqlite3.o {inputs}"
+    command = f"gcc {inputs}" if target == "sqlite3" else "gcc"
+    assert output[-1] == f"{target} / {library} / {command} / {inputs}"
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.calls.append(self.path)

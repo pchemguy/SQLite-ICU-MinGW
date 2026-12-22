@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -37,6 +38,15 @@ def output(args, env=None):
 
 def sql(command, query):
     return output([*command, query])
+
+
+def check_static_rules(inputs, expected):
+    """Verify fragment order, argument boundaries and file digests in the manifest."""
+    registrations = [inputs[i + 1:i + 3] for i, arg in enumerate(inputs) if arg == "-f"]
+    assert registrations == [[str(path), assignment] for path, assignment in expected]
+    for path, _ in expected:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert f"{digest}  {path}" in inputs
 
 
 def clients(prefix, tmp_path):
@@ -162,21 +172,19 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
     shell = [prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
     members = output(["ar", "t", prefix / "lib/libsqlite3.a"]).splitlines()
     objects = [name for name in members if name.startswith("vec1-")]
-    wrapper = str(HARNESS.parent / "tool/static_extra.mk")
-    rules = str(HARNESS.parent / "tool/vec1.mk")
+    rules = HARNESS.parent / "tool/vec1.mk"
     if "vec1" in project:
         target = output([env.get("CC", "gcc"), "-dumpmachine"]).split("-")[0]
         dual = target in {"x86_64", "i386", "i486", "i586", "i686"} and overrides.get("VEC1_AVX2") != "0"
         assert objects == (["vec1-dispatch.o", "vec1-avx2.o"] if dual else ["vec1-only.o"])
-        assert inputs.index(wrapper) < inputs.index(rules)
-        assert "STATIC_EXTRA=" + " ".join(objects) in inputs
+        check_static_rules(inputs, [(rules, "VEC1_OBJS=" + " ".join(objects))])
         if not dual:
             assert "(Scalar," in sql(shell, "SELECT vec1_info()")
         assert "vec1HasAvx2" not in (build_root / "build/sqlite3.c").read_text()
     else:
         assert not objects
-        assert wrapper not in inputs and rules not in inputs
-        assert not any(line.startswith("STATIC_EXTRA=") for line in inputs)
+        check_static_rules(inputs, [])
+        assert not any(line.startswith("VEC1_OBJS=") or line.endswith(str(rules)) for line in inputs)
     check_connection(shell, icu, stock, project, shell=True)
     for command in clients(prefix, tmp_path):
         check_connection(command, icu, stock, project)
@@ -217,7 +225,7 @@ int sqlite3DropinInit(sqlite3 *db){
 
 
 def test_static_hooks(build_root, tmp_path):
-    """Two independent hooks can supply objects without any Vec1 files."""
+    """Two hooks own their prerequisites and link inputs without any Vec1 files."""
     harness = tmp_path / "static hooks"
     harness.mkdir()
     driver = harness / HARNESS.name
@@ -240,9 +248,13 @@ prepare_steps+=(stage_{name})
 hook_inputs+=("$base/{name}.c")
 macros+=({name.upper()})
 separate_names+=({name}.c)
-add_static_objects "$base/tool/{name}.mk" {name}.o
+add_static_rules "$base/tool/{name}.mk" "{name.upper()}_OBJS={name}.o"
 """)
+        objects = f"$({name.upper()}_OBJS)"
         (harness / f"tool/{name}.mk").write_text(
+            f"$(libsqlite3.LIB) $(libsqlite3.DLL) sqlite3$(T.exe): {objects}\n"
+            f"$(libsqlite3.LIB) $(libsqlite3.DLL): private LIBOBJ += {objects}\n"
+            f"sqlite3$(T.exe): private T.link += {objects}\n\n"
             f"{name}.o: tsrc/{name}.c sqlite3.h\n"
             "\t$(T.compile) -I. -fPIC -DSQLITE_CORE -c $< -o $@\n"
         )
@@ -251,11 +263,10 @@ add_static_objects "$base/tool/{name}.mk" {name}.o
     subprocess.run([driver, "--preset", "bare"], env=env, check=True)
     prefix = build_root / "package"
     manifest = (build_root / "build/build-inputs.txt").read_text().splitlines()
-    assert "STATIC_EXTRA=alpha.o beta.o" in manifest
-    for name in ("static_extra.mk", "alpha.mk", "beta.mk"):
-        rules = str(harness / "tool" / name)
-        assert manifest.count(rules) == 1
-        assert any(line.endswith("  " + rules) for line in manifest)
+    check_static_rules(manifest, [
+        (harness / "tool/alpha.mk", "ALPHA_OBJS=alpha.o"),
+        (harness / "tool/beta.mk", "BETA_OBJS=beta.o"),
+    ])
     assert output(["ar", "t", prefix / "lib/libsqlite3.a"]).splitlines() == [
         "sqlite3.o", "alpha.o", "beta.o"
     ]
