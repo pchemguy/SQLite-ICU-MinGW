@@ -24,6 +24,19 @@ def test_full_launcher_enables_all_project_extensions(tmp_path):
         assert f"{key}=1" in result.stdout.splitlines()
 
 
+def test_disabled_regexpmatches_reports_its_own_switch(tmp_path):
+    """The disabled hook reports its own switch and exits before staging."""
+    hook = "sqlite_ext_regexpmatches.bat"
+    shutil.copyfile(BASE / hook, tmp_path / hook)
+    env = dict(os.environ, NO_COLOR="1", CACHEDIR=str(tmp_path / "cache"),
+               SQLITE_ENABLE_REGEXPMATCHES="0", SQLITE_ENABLE_ICUEX="1")
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/v:on", "/c", hook],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+    assert "RegexpMatches extension is disabled via SQLITE_ENABLE_REGEXPMATCHES=0" in result.stdout
+    assert "SQLITE_ENABLE_ICUEX=0" not in result.stdout
+    assert not (tmp_path / "cache").exists()
+
+
 @pytest.mark.parametrize("setting", [None, "0", "1", "2"])
 def test_infoschema_environment_flag(tmp_path, setting):
     # Run the actual hook with no-op downloads and staging commands.
