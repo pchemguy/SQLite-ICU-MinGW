@@ -17,7 +17,7 @@
 > [!WARNING]
 > During preflight the [linker check](#msvc-activation-and-environment-verification) can rename a conflicting Conda/MSYS `Library\usr\bin\link.exe` to `link_.exe` outside the build base. [Collection](#packaged-artifacts) clears files directly under `out\bin`. Keep unrelated files elsewhere.
 
-Run the default build in CMD from `Current\MSVC`. It builds or reuses ZLIB, stages ICU and enables the stock modules and all five project hooks by default.
+Run the default build in CMD from the directory containing `sqlite_msbuild.bat`. It builds or reuses ZLIB, stages ICU and enables the stock modules and all five project hooks by default.
 
 ```cmd
 sqlite_msbuild.bat
@@ -92,7 +92,7 @@ With `USE_EXTRAS=1`, `SQLITE_ENABLE_VEC1` defaults to `1`. The full launcher exp
 | Vec1 enabled | `0` | `vec1-only.lo` | Scalar |
 | Vec1 enabled | `1` (x86/x64 default) | `vec1-dispatch.lo`, `vec1-avx2.lo` | AVX2 with FMA when usable, otherwise scalar |
 
-For an isolated build, run these commands from `Current\MSVC` in a fresh developer prompt. This configuration exercises the dispatcher even with every amalgamated extension disabled.
+For an isolated build, open a fresh developer prompt in the harness directory and run these commands. This configuration exercises the dispatcher even with every amalgamated extension disabled.
 
 ```cmd
 set "USE_ICU=0"

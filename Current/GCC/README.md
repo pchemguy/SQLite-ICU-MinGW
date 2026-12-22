@@ -13,7 +13,7 @@ Choose a **dedicated, writable output root without spaces**. By default it is `o
 > [!IMPORTANT]
 > The driver automatically installs missing [development dependencies](#system-dependencies) on supported APT and DNF systems. For ordinary users it runs package operations under `sudo`. APT refreshes its index before installation. The driver does not install the compiler toolchain.
 
-Run from `Current/GCC`. The default `full` preset enables ICU, stock modules and the five project hooks. The examples use `root` to select one distribution for the build and every subsequent check.
+Run these commands from the directory containing `sqlite_build.sh`. The default `full` preset enables ICU, stock modules and the five project hooks. The examples use `root` to select one distribution for the build and every subsequent check.
 
 ```bash
 root=./out
@@ -487,7 +487,7 @@ The [generic patcher](#source-preparation-and-registration) emits one guarded Ve
 
 #### Inspect the adapter
 
-From `Current/GCC`, use the same `root` as the [selected Vec1 build](#choose-a-vec1-mode) after source extraction. This example writes only to a scratch directory. If the driver built Jim because `tclsh` was unavailable, use that local interpreter.
+After source extraction, run this example from the harness directory with `root` still set to the [selected Vec1 build](#choose-a-vec1-mode). This example writes only to a scratch directory. If the driver built Jim because `tclsh` was unavailable, use that local interpreter.
 
 ```bash
 : "${root:?Set root to the distribution you built}"
