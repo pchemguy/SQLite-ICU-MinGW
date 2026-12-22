@@ -1,7 +1,6 @@
 @echo off
 
 :: https://github.com/pchemguy/SQLiteRegexpMatches
-:: Set SQLITE_ENABLE_REGEXPMATCHES=0 to skip downloading and staging this extension.
 
 :: ============================================================================ MAIN BEGIN
 :: ============================================================================
