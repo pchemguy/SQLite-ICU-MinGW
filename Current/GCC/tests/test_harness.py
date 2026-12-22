@@ -188,9 +188,9 @@ with_staged_file demo.c out {
 
 def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     """Generate a toolchain-neutral dispatcher for both argument formats."""
-    tclsh = shutil.which("tclsh")
+    tclsh = shutil.which("tclsh") or shutil.which("jimsh")
     if not tclsh:
-        pytest.skip("requires tclsh")
+        pytest.skip("requires tclsh or jimsh")
     for name, module in [("two words.c", "Demo"), ("one.c", "One"), ("other.c", "Other")]:
         (tmp_path / name).write_text(f"int sqlite3{module}Init(sqlite3 *db){{return 0;}}\n")
     subprocess.run([tclsh, BASE / "tool/patch_sqlite_misc_autoext.tcl", "two words.c", "one.c other.c"],
@@ -202,6 +202,31 @@ def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     assert "nmake" not in header.lower()
     for module in ("Demo", "One", "Other"):
         assert f"rc = sqlite3{module}Init(db);" in dispatcher
+
+
+@pytest.mark.parametrize("separate", [False, True])
+@pytest.mark.parametrize(("earlier", "later", "key"), [
+    ("Extension", "Extension", "sqlite3ExtensionInit"),
+    ("FooBar", "Foo_Bar", "SQLITE_ENABLE_FOO_BAR"),
+])
+def test_dispatcher_rejects_conflicting_sources(tmp_path, separate, earlier, later, key):
+    """Guard against collisions across directories, packed lists and successive hooks."""
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    cmd = [tcl, BASE / "tool/patch_sqlite_misc_autoext.tcl"]
+    for folder, stem in (("a", earlier), ("b", later)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "plugin.c").write_text(
+            f"int sqlite3{stem}Init(sqlite3 *db){{return 0;}}\n")
+    if separate:
+        subprocess.run([*cmd, "a/plugin.c"], cwd=tmp_path, check=True)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.c")}
+    files = "b/plugin.c" if separate else "a/plugin.c b/plugin.c"
+    result = subprocess.run([*cmd, files], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert all(s in result.stderr for s in ("a/plugin.c", "b/plugin.c", key)), result.stderr
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.c")} == before
 
 
 @pytest.mark.parametrize(("manager", "packages"), [

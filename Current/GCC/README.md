@@ -377,6 +377,14 @@ When staging is required, the driver copies the sources destined for the amalgam
 
 The generated dispatcher defines `SQLITE_AUTOEXT_LIST`. Each defined `SQLITE_ENABLE_*` guard contributes a quoted lowercase name and a trailing comma. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) adds its selected SQLite built-ins and the array brackets, then reads the list with `json_each()`.
 
+#### Initializer names and collisions
+
+The patcher derives the core symbol and compiler guard from the entry point. For example, `rot13.c` exports `sqlite3_rot_init`, which yields `sqlite3RotInit` and `SQLITE_ENABLE_ROT`. A module with only `sqlite3FooBarInit` keeps that symbol and uses `SQLITE_ENABLE_FOO_BAR`. During conversion, the patcher removes `(void)pzErrMsg;` while preserving any comment or registration call that follows it on the same line.
+
+Each staged source needs a unique initializer and guard. Two files exporting `sqlite3_extension_init` both map to `sqlite3ExtensionInit` and `SQLITE_ENABLE_EXTENSION`. Give each staged entry point a distinct name or use a dedicated adapter such as [Vec1’s](./tool/patch_sqlite_vec1.tcl). Renaming the files alone leaves the conflict in place.
+
+The patcher records the staged source above each guarded declaration in `misc_ext_init.c`. Reprocessing the same source with the same symbol and guard is safe. Before writing any files, the patcher checks the current group against itself and earlier registrations. A conflict stops the run and identifies the sources, symbols, and guards. If the selection changed, start with a clean staging tree.
+
 ### Shared Tcl file handling
 
 The Vec1 adapter, initializer patcher, and include bundler load [`file_utils.tcl`](./tool/file_utils.tcl) from their own script directory. Keep the four files together. The adapter takes explicit input and output paths. Run the other two tools from `tsrc`. The patcher writes `misc_ext_init.c` in its working directory, and the bundler expects bare target filenames.
@@ -453,7 +461,7 @@ The packaged CLI, shared library, and static archive already contain the selecte
 
 To add a hook, place `sqlite_ext_<name>.sh` beside the driver. With `USE_EXTRAS=1`, the driver **sources every matching file** in filename order after stock registration. Each hook owns its switch, defaults, and prerequisites. No driver edit is needed. Use a conditional or `return 0` to skip a disabled hook. Avoid `exit 0` because the hook runs in the driver’s shell.
 
-Choose a unique C basename for each source. All staged files share one `tsrc` directory. The driver preserves spaces in a source filename when passing the list to Make. The output root itself must still be space-free.
+Choose a unique C basename for each source and check its [initializer and guard](#initializer-names-and-collisions). All staged files share one `tsrc` directory. The driver preserves spaces in a source filename when passing the list to Make. The output root itself must still be space-free.
 
 Use the following registrations as needed.
 
@@ -568,7 +576,7 @@ python3 -m pytest -q -rs tests/test_harness.py -k "static_rules or file_helpers 
 
 The static hook tests check argument boundaries and fragment order. They load `vec1.mk` into a small GNU Make fixture to check the prerequisites and link inputs of each target, including the order of objects supplied by two hooks. They also verify that the link settings stay local to the target.
 
-The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, include bundling, and dispatcher generation. The alias and staging tests look for `tclsh` or `jimsh` on `PATH`. The dispatcher test requires `tclsh`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
+The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, include bundling, and dispatcher generation. The dispatcher checks cover packed filename lists and conflicting symbols or guards within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
 
 #### Helper and native preset tests
 
@@ -586,7 +594,7 @@ python3 -m pytest -v -rs tests/test_harness.py tests/test_presets.py --build-roo
 For an optional [deployment check](#shared-sqlite), append `--check-deployment` to the pytest command above. The tests repeat `ldd` and the shared client’s SQL probe with `LD_LIBRARY_PATH` unset for both commands. All dependencies must resolve without the override. The client must still load the packaged SQLite library and report the same source ID and `EXTRA_AUTOEXT` flag.
 
 - [Helper tests](./tests/test_harness.py) also exercise cache, downloads, archive layout, and dependency handling with local fixtures.
-- [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact. `test_static_hooks` removes all Vec1 tools from a private harness and registers independent `alpha` and `beta` hooks. It checks both functions on all three products, the exact archive members, and the order, assignments, and digests of both Make fragments in the manifest.
+- [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact. `test_drop_in_hook` verifies that a registration call after `(void)pzErrMsg;` on the same line survives conversion and returns `42` through `dropin_probe()`. `test_static_hooks` removes all Vec1 tools from a private harness and registers independent `alpha` and `beta` hooks. It checks both functions on all three products, the exact archive members, and the order, assignments, and digests of both Make fragments in the manifest.
 
 #### Full suite including the Conda wrapper
 

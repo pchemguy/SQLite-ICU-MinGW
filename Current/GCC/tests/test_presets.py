@@ -227,18 +227,23 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
 
 
 def test_drop_in_hook(build_root, tmp_path):
-    """Adding or removing a hook is sufficient to change a full build."""
+    """Convert a loadable hook, preserve its same-line registration and check removal."""
     harness = tmp_path / "harness with spaces"
     harness.mkdir()
     driver = harness / HARNESS.name
     shutil.copy2(HARNESS, driver)
     shutil.copytree(HARNESS.parent / "tool", harness / "tool")
     (harness / "dropin probe.c").write_text("""
+#include "sqlite3ext.h"
+SQLITE_EXTENSION_INIT1
 static void dropinProbe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
     sqlite3_result_int(ctx, 42);
 }
-int sqlite3DropinInit(sqlite3 *db){
-    return sqlite3_create_function(db, "dropin_probe", 0, SQLITE_UTF8, 0, dropinProbe, 0, 0);
+int sqlite3_dropin_init(sqlite3 *db, char **pzErrMsg, const sqlite3_api_routines *pApi){
+    int rc = SQLITE_OK;
+    SQLITE_EXTENSION_INIT2(pApi);
+    (void)pzErrMsg; rc = sqlite3_create_function(db, "dropin_probe", 0, SQLITE_UTF8, 0, dropinProbe, 0, 0);
+    return rc;
 }
 """)
     hook = harness / "sqlite_ext_dropin.sh"

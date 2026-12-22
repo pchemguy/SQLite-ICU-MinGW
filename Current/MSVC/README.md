@@ -638,6 +638,14 @@ SQLite’s `jimsh0.exe` runs these [harness Tcl tools](tool/) on the target sour
 
 All three tools locate [`file_utils.tcl`](tool/file_utils.tcl) beside their own script. **Copy the helper with the scripts** into any custom `TOOLDIR`. They convert backslashes in `[info script]` before calling Jim’s `file dirname`, so helper lookup is independent of the working directory.
 
+#### Initializer names and collisions
+
+The patcher derives the core symbol and compiler guard from the entry point. For example, `rot13.c` exports `sqlite3_rot_init`, which yields `sqlite3RotInit` and `SQLITE_ENABLE_ROT`. A module with only `sqlite3FooBarInit` keeps that symbol and uses `SQLITE_ENABLE_FOO_BAR`. During conversion, the patcher removes `(void)pzErrMsg;` while preserving any comment or registration call that follows it on the same line.
+
+Each staged source needs a unique initializer and guard. Two files exporting `sqlite3_extension_init` both map to `sqlite3ExtensionInit` and `SQLITE_ENABLE_EXTENSION`. Give each staged entry point a distinct name or use a dedicated adapter such as [Vec1’s](tool/patch_sqlite_vec1.tcl). Renaming the files alone leaves the conflict in place.
+
+The patcher records the staged source above each guarded declaration in `misc_ext_init.c`. Reprocessing the same source with the same symbol and guard is safe. Before writing any files, the patcher checks the current group against itself and earlier registrations. A conflict stops the run and identifies the sources, symbols, and guards. If the selection changed, start with a clean staging tree.
+
 #### File staging and recovery
 
 1. If the Vec1 output exists, the adapter compares both complete normalized paths, folding Windows case and slash differences. It rejects an alias of the upstream file before opening an output. A clean build can create a new destination without asking Jim to normalize a missing file.
@@ -756,7 +764,7 @@ With `USE_EXTRAS=1` (the default), `:EXTRA_SRC_THIRD` calls each hook with no ar
 
 1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. `:EXTRA_SRC_THIRD` quotes the hook path. SQLite’s `Makefile.msc` still requires a space-free build base.
 2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources. Do not rely on the caller’s current working directory.
-3. **Register the initializer.** Run the [initializer patcher](#source-preparation-tools) from `tsrc`. Check `misc_ext_init.c` for the expected `SQLITE_ENABLE_*` guard and the call to your initializer. The driver handles [dispatcher placement](#how-extensions-enter-the-amalgamation) for either compilation path.
+3. **Register the initializer.** Run the [initializer patcher](#initializer-names-and-collisions) from `tsrc`. Check `misc_ext_init.c` for the expected `SQLITE_ENABLE_*` guard and the call to your initializer. The driver handles [dispatcher placement](#how-extensions-enter-the-amalgamation) for either compilation path.
 4. **Extend the build settings.** Append compiler definitions to `OPT_XTRA`. For amalgamated code, append paths to `EXTRA_SRC`. For [static extensions](#static-extension-hooks), set `STATIC_EXTRA=1`, append the objects to `TLIBS`, and append the fragment’s `/f` argument to `STATIC_RULES`. Preserve the caller’s inputs and earlier hooks’ contributions. Leave the updated variables in the caller’s environment when the hook returns.
 
 A hook that returns a nonzero exit code stops the build before NMake compiles SQLite. The [Vec1 adapter](#tcl-adapter-and-per-connection-dispatch) returns an error if the upstream layout is unsupported. The generic patcher can warn about an unrecognized initializer, skip that source, and still return success.
@@ -860,6 +868,7 @@ python -m pytest tests
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks, and project-hook selection. No test in this suite substitutes for building and loading your target DLL. |
 | Static hook interface | The portable checks in [test_vec1.py](tests/test_vec1.py) cover both NMake calls, the dispatcher flag, and the Vec1 prerequisites. On Windows, `python -m pytest -q tests/test_vec1.py -k native_vec1_hook` runs the hook in CMD with Jim or Tcl. It checks the x64 default, scalar override, and disabled mode, including preservation of existing `TLIBS` and `STATIC_RULES` entries. These hook checks need neither the SQLite ZIP nor a compiler. |
+| Initializer conversion | `python -m pytest -q -rs tests/test_autoext.py` checks that registration calls survive conversion, that repeated inputs preserve the dispatcher, and that conflicting initializers or guards stop the current group before any write. It uses bootstrap Jim when available or falls back to `tclsh`. |
 | Tcl staging and recovery | `python -m pytest -q -rs tests/test_file_utils.py tests/test_vec1.py -k "not native"` uses `out\build\jimsh0.exe` when available. Otherwise, it uses `tclsh` on `PATH`. It covers backslash aliases, missing `pid`, occupied siblings, failed writes and renames, retained backups, and standalone copy and replacement tools. |
 | Export parsing | `python -m pytest -q -rs tests/test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
 | Native Vec1 integration | [test_vec1.py](tests/test_vec1.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Run `python -m pytest -q -rs tests/test_vec1.py` in initialized x86 and x64 prompts with a space-free temporary directory. Each configuration has a fresh build base. Cases cover dual Vec1 with `alpha`, scalar Vec1 alone, disabled Vec1, and `alpha` with the Vec1 hook and fragment removed. The tests check the selected object files, CLI queries, archive symbols, the generated `sqlite3.def`, and two connections per static or import-library client. Both `alpha` cases also verify that the archive retains an object inherited through `TLIBS`. [Inspect the final SQLite DLL separately](#verify-vec1) with `dumpbin /exports`. Native cases skip without the toolchain or ZIP. |

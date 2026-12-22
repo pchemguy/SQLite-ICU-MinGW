@@ -2,49 +2,30 @@
 #
 #===============================================================================
 # SCRIPT:      patch_sqlite_misc_autoext.tcl
-# PURPOSE:     Automates the inline modification of SQLite loadable extensions 
-#              (ext/misc/*.c) to enable integration into SQLite amalgamation builds 
-#              as autoextensions via -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit.
+# PURPOSE:     Prepare staged SQLite extensions for per-connection registration
+#              through SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit.
+# USAGE:       From tsrc, run jimsh0 or tclsh with this script and one or more
+#              C filenames. Keep file_utils.tcl beside the script.
+# INPUT:       Staged modules and any existing misc_ext_init.c in this directory.
+# OUTPUT:      Adapted C files and misc_ext_init.c, with guarded declarations,
+#              a sorted dispatcher and comma-terminated SQLITE_AUTOEXT_LIST items.
+#              Consumers supply the surrounding JSON array brackets.
 #
-# OVERVIEW:
-#              1. Header Patch: Locates extension header declarations matching:
-#                     #include "sqlite3ext.h" (or <sqlite3ext.h>)
-#                     SQLITE_EXTENSION_INIT1
-#                 and wraps them in a conditional `#ifndef SQLITE_CORE` block 
-#                 to include "sqlite3.h" instead when compiled into the core.
-#              2. Init Patch & Detection: Converts dynamic 'sqlite3_<name>_init' 
-#                 entry points into static initializers ('sqlite3<Name>Init').
-#                 Includes fallback detection to identify modules that already 
-#                 have 'sqlite3<Name>Init' (skipping the patch while registering 
-#                 them correctly).
-#              3. Anti-Collision Macro: Injects a preprocessor alias right before
-#                 the static initializer to rename it conditionally (e.g., 
-#                 `#define sqlite3CsvInit sqlite3CsvInit_Standalone`) when 
-#                 SQLITE_CORE is NOT defined. This prevents symbol collisions if 
-#                 the module is included in both sqlite3.c and shell.c.
-#              4. Dynamic Wrapper: Appends a '#ifndef SQLITE_CORE' block to 
-#                 maintain dual static/dynamic load capability.
-#              5. Dispatcher: Generates 'misc_ext_init.c' with forward
-#                 declarations, the per-connection dispatcher
-#                 sqlite3ExtraAutoExtInit and the SQLITE_AUTOEXT_LIST macro
-#                 for sources later in the amalgamation.
-#                 The macro contains comma-terminated JSON strings only.
-#                 Consumers supply the surrounding array brackets.
-#                 Intelligently converts CamelCase names to UPPER_SNAKE_CASE 
-#                 (e.g., StmtVtab -> STMT_VTAB) for build macros.
-#              6. State Preservation: Reads existing 'misc_ext_init.c' to 
-#                 preserve previously registered extensions, allowing this script 
-#                 to be called sequentially on different groups of files.
+# ENTRY POINTS:
+#   Prefer sqlite3_<name>_init over an existing sqlite3<Name>Init. Derive the
+#   core name and SQLITE_ENABLE_* guard from the entry point. Convert the usual
+#   db, pzErrMsg, pApi signature, preserve statements after an unused-parameter
+#   cast, and wrap the public headers and loadable entry point for non-core use.
+#   The _Standalone alias distinguishes a non-core copy from its core symbol.
 #
-# USAGE:       tclsh patch_sqlite_misc_autoext.tcl <file1.c> [file2.c ...]
-#
-# FILES:       The adjacent file_utils.tcl stages each module and dispatcher
-#              separately before replacement, with rollback on Windows Jim.
-#
-# FEATURES:    - Fully Idempotent: Safe for multi-pass execution in pipelines.
+# REPEATED CALLS:
+#   Each guarded declaration records its staged source. Reprocessing that input
+#   with the same name and guard is safe. Check the current inputs and earlier
+#   registrations for conflicts before writing any file. Missing files and
+#   unrecognized entry points produce warnings. Each replacement is staged
+#   independently, with rollback on Windows Jim.
 #===============================================================================
 
-# ==============================================================================
 # HELPER ROUTINES: Naming Conversions
 # ==============================================================================
 
@@ -69,7 +50,7 @@ proc camel_to_upper_snake {camel_str} {
 # PROCESSING ROUTINES
 # ==============================================================================
 
-# Task 1: Apply text mutations to convert a dynamic init to static.
+# Apply text mutations to convert a dynamic init to static.
 proc apply_init_patch {content_var match_snake mod_camel} {
     upvar 1 $content_var content
     
@@ -90,9 +71,10 @@ proc apply_init_patch {content_var match_snake mod_camel} {
     set sig_new "int sqlite3${mod_camel}Init(sqlite3 *db)"
     regsub -all -- $sig_old $content $sig_new content
     
-    # 3. Remove SQLITE_EXTENSION_INIT2 and unused parameter cast
-    regsub -all -- {\s*SQLITE_EXTENSION_INIT2\s*\(\s*pApi\s*\)\s*;?} $content "" content
-    regsub -all -- {\s*\(\s*void\s*\)\s*pzErrMsg\s*;[^\n\r]*} $content "" content
+    # 3. Remove only the loader setup and cast. Registration code and
+    # comments may follow either statement on the same physical line.
+    regsub -all -- {SQLITE_EXTENSION_INIT2\s*\(\s*pApi\s*\)[ \t]*;?} $content "" content
+    regsub -all -- {\(\s*void\s*\)\s*pzErrMsg\s*;} $content "" content
     
     # 4. Safety Check: Inject a dummy variable if pzErrMsg is still evaluated
     if {[string match "*pzErrMsg*" $content]} {
@@ -122,7 +104,7 @@ proc apply_init_patch {content_var match_snake mod_camel} {
     append content $stub
 }
 
-# Task 2: Analyze the initialization function and route to patching if necessary.
+# Analyze the initialization function and route to patching if necessary.
 # Returns a list: {found_boolean modified_boolean module_camel module_upper}
 proc resolve_init_function {content_var} {
     upvar 1 $content_var content
@@ -155,7 +137,7 @@ proc resolve_init_function {content_var} {
     return [list 0 0 "" ""]
 }
 
-# Task 3: Inject anti-collision macro
+# Inject anti-collision macro
 # Returns boolean indicating if content was modified.
 proc inject_anti_collision_macro {content_var mod_camel} {
     upvar 1 $content_var content
@@ -181,7 +163,7 @@ proc inject_anti_collision_macro {content_var mod_camel} {
     return 0
 }
 
-# Task 4: Patch headers for conditional SQLite core compilation
+# Patch headers for conditional SQLite core compilation
 # Returns boolean indicating if content was modified.
 proc patch_headers {content_var} {
     upvar 1 $content_var content
@@ -224,63 +206,81 @@ proc read_module_text {path} {
     }
 }
 
-# Task 5: Orchestrate the patching of a single module
-# Returns a dict-like list {camel_name upper_name} if successful, empty if failed.
-proc process_module {filepath} {
+# Identify the staged input independently of its spelling in the command line.
+# Keep local names relative to tsrc so a build root does not enter sqlite3.c.
+proc source_id {path} {
+    set name [path_compare_form [normalize_existing $path]]
+    set base "[path_compare_form [file normalize .]]/"
+    if {[string first $base $name] == 0} {
+        set name [string range $name [string length $base] end]
+    }
+    # A filename in a C comment must not create a delimiter or a new line.
+    return [string map [list % %25 * %2A ? %3F \n %0A \r %0D] $name]
+}
+
+# Require a one-to-one mapping between staged sources, symbols and guards.
+# Check the small registry in both directions, including earlier hook calls.
+proc register_module {registry_var camel upper source} {
+    upvar 1 $registry_var registry
+    if {$camel eq "ExtraAutoExt"} {
+        error "$source: sqlite3ExtraAutoExtInit is reserved for the dispatcher"
+    }
+    foreach name [array names registry] {
+        lassign $registry($name) guard owner
+        set same_file [expr {$source ne "" && $source eq $owner}]
+        if {$same_file && $name eq $camel && $guard eq $upper} {
+            return
+        }
+        if {$same_file || $name eq $camel || $guard eq $upper} {
+            if {$owner eq ""} { set owner "misc_ext_init.c (unknown source)" }
+            error [string cat \
+                "Conflicting registrations: $owner (sqlite3${name}Init, SQLITE_ENABLE_$guard) and " \
+                "$source (sqlite3${camel}Init, SQLITE_ENABLE_$upper). " \
+                "Use distinct entry points and guards. Rebuild from clean sources if the selection changed."]
+        }
+    }
+    set registry($camel) [list $upper $source]
+}
+
+# Prepare changes in memory. A later collision must leave the entire group intact.
+proc prepare_module {filepath registry_var changes_var} {
+    upvar 1 $registry_var registry $changes_var changes
     if {![file exists $filepath]} {
         puts "Warning: File '$filepath' does not exist. Skipping."
-        return {}
+        return
     }
 
     set content [read_module_text $filepath]
-
-    # 1. Init Detection & Patching
     lassign [resolve_init_function content] found init_mod mod_camel mod_upper
-    
     if {!$found} {
         puts "Warning: Could not find initialization function in '$filepath'."
-        return {}
+        return
     }
+    set source [source_id $filepath]
+    register_module registry $mod_camel $mod_upper $source
 
-    # 2. Macro & Header Patching
     set collision_mod [inject_anti_collision_macro content $mod_camel]
     set header_mod    [patch_headers content]
-
-    # 3. Write back only if changes were made
     if {$init_mod || $collision_mod || $header_mod} {
-        with_staged_file $filepath fp {
-            puts -nonewline $fp $content
-        }
-        puts "Patched '$filepath' (Registered as $mod_camel)"
+        dict set changes $source [list $filepath $mod_camel $content]
     } else {
-        puts [string cat \
-            "Skipping '$filepath': already completely " \
-            "patched. (Registered as $mod_camel)" \
-        ]
+        puts "Skipping '$filepath': already completely patched. (Registered as $mod_camel)"
     }
-
-    return [list $mod_camel $mod_upper]
 }
 
-# Task 6: Read existing dispatcher to preserve previous registrations
+# Read the original guard and owner from each declaration. Json2Text alone
+# cannot distinguish SQLITE_ENABLE_JSON2_TEXT from SQLITE_ENABLE_JSON2TEXT.
+# Retain untagged declarations, but never assume they belong to a new input.
 proc load_existing_registry {outfile registry_var} {
     upvar 1 $registry_var registry
-    
-    if {[file exists $outfile]} {
-        set content [read_module_text $outfile]
-        
-        # Keep the original guard. Json2Text alone cannot distinguish
-        # SQLITE_ENABLE_JSON2_TEXT from SQLITE_ENABLE_JSON2TEXT.
-        set pattern [string cat \
-            {#ifdef\s+SQLITE_ENABLE_([A-Z0-9_]+)\s+} \
-            {int\s+sqlite3([A-Z][a-zA-Z0-9_]*?)Init\s*\(\s*sqlite3\s*\*\s*\)\s*;}]
-
-        foreach {- old_upper old_camel} [regexp -all -inline $pattern $content] {
-            # Extra safety: never register the dispatcher itself
-            if {$old_camel ne "ExtraAutoExt"} {
-                set registry($old_camel) $old_upper
-            }
-        }
+    if {![file exists $outfile]} { return }
+    set content [read_module_text $outfile]
+    set pattern [string cat \
+        {(/\* Source: ([^\r\n]+) \*/\s+)?} \
+        {#ifdef\s+SQLITE_ENABLE_([A-Z0-9_]+)\s+} \
+        {int\s+sqlite3([A-Za-z0-9_]+)Init\s*\(\s*sqlite3\s*\*\s*\)\s*;}]
+    foreach {- - source upper camel} [regexp -all -inline $pattern $content] {
+        register_module registry $camel $upper $source
     }
 }
 
@@ -304,16 +304,17 @@ proc emit_autoext_list {fp registered_modules} {
     puts $fp "\n#define SQLITE_AUTOEXT_LIST$continuation[join $items $continuation]"
 }
 
-# Task 7: Stream the dispatcher to the reserved staging channel.
+# Stream the dispatcher to the reserved staging channel.
 proc emit_dispatcher {fp registered_modules} {
     puts $fp "/*"
     puts $fp "** Generated by patch_sqlite_misc_autoext.tcl."
     puts $fp "** sqlite3ExtraAutoExtInit is the per-connection extension dispatcher."
     puts $fp "*/\n"
 
-    # Forward declarations
+    # Keep each owner with its guarded declaration across patcher invocations.
     foreach module $registered_modules {
-        lassign $module mod_camel mod_upper
+        lassign $module mod_camel mod_upper source
+        if {$source ne ""} { puts $fp "/* Source: $source */" }
         puts $fp "#ifdef SQLITE_ENABLE_${mod_upper}"
         puts $fp "int sqlite3${mod_camel}Init(sqlite3*);"
         puts $fp "#endif"
@@ -368,26 +369,26 @@ foreach arg $argv {
 set outfile "misc_ext_init.c"
 array set module_registry {}
 
-# 2. Load any previously registered modules to prevent overwrite
+# Validate the complete group before installing any staged replacements.
 load_existing_registry $outfile module_registry
-
-# 3. Process new files and merge into the registry (overwrites duplicates safely)
+set changes {}
 foreach extrasrc $clean_files {
-    set module_data [process_module $extrasrc]
-    
-    if {[llength $module_data] == 2} {
-        lassign $module_data mod_camel mod_upper
-        set module_registry($mod_camel) $mod_upper
-    }
+    prepare_module $extrasrc module_registry changes
 }
 
-# 4. Sort the registry alphabetically for deterministic code generation
+dict for {source change} $changes {
+    lassign $change filepath mod_camel content
+    with_staged_file $filepath fp {
+        puts -nonewline $fp $content
+    }
+    puts "Patched '$filepath' (Registered as $mod_camel)"
+}
+
+# Sort by initializer name, independently of source and hook order.
 set final_modules {}
 foreach mod_camel [lsort [array names module_registry]] {
-    lappend final_modules [list $mod_camel $module_registry($mod_camel)]
+    lappend final_modules [list $mod_camel {*}$module_registry($mod_camel)]
 }
-
-# 5. Generate the dispatcher if we have anything to write
 if {[llength $final_modules] > 0} {
     generate_dispatcher $outfile $final_modules
 }
