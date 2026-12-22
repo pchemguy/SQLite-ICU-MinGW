@@ -794,11 +794,14 @@ cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
 rem TLIBS supplies link inputs. Request the objects explicitly before sqlite3.def.
 
-if defined STATIC_EXTRA (
-    set "TLIBS=%TLIBS% %STATIC_EXTRA%"
-)
+set "TLIBS=%TLIBS% %STATIC_EXTRA%"
 
-nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% %STATIC_EXTRA% sqlite3.def
+nmake /nologo ^
+    "EXTRA_SRC=%EXTRA_SRC%" ^
+    "TOP=%SQLITEDIR%" ^
+    /f "%SQLITE_MAKEFILE%" ^
+    %STATIC_RULES% %STATIC_EXTRA% sqlite3.def
+
 if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Error building the selected objects or creating sqlite3.def
     exit /b %ERRORLEVEL%
