@@ -5,8 +5,7 @@
 :: Verify an active x86/x64 MSVC environment or locate and call vcvars64.bat.
 :: Final verification returns 0 on success or 1 on failure.
 :: For SQLite builds, USE_ICU=1 also checks DLLs in the active Conda prefix.
-:: See "MSVC activation and environment verification" in the MSVC README.md
-:: for toolchain discovery, linker collision recovery, and usage.
+:: See msbuild.md for discovery, linker collision recovery, and usage.
 :: ============================================================================
 
 :: ============================================================================ MAIN BEGIN
