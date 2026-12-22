@@ -1,4 +1,4 @@
-"""Optional native Vec1 integration checks using the existing source cache."""
+"""Portable staging and driver checks, plus native builds using the SQLite ZIP cache."""
 
 import os
 from pathlib import Path
@@ -84,14 +84,34 @@ int sqlite3_vec1_extra_init(const char *z){
 
 
 def test_static_build_boundaries():
-    """The driver and wrapper must work even if the Vec1 hook is absent."""
+    """The driver requests objects explicitly and keeps SQLite's default target."""
     driver = (BASE / "sqlite_msbuild.bat").read_text()
-    wrapper = (BASE / "tool/static_extra.msc").read_text()
+    assert "vec1" not in driver.lower()
+    assignments = [line for line in driver.splitlines() if 'set "SQLITE_MAKEFILE=' in line]
+    assert assignments == [r'set "SQLITE_MAKEFILE=%SQLITEDIR%\Makefile.msc"']
+
+    build = driver.split("\n:SQLITE_BUILD\n", 1)[1].split("\n:SQLITE_EXPORTS\n", 1)[0]
+    initial, final = [line for line in build.splitlines() if line.startswith("nmake ")]
+    inputs = '/f "%SQLITE_MAKEFILE%" %STATIC_RULES%'
+    assert initial.endswith(f"{inputs} %STATIC_EXTRA% sqlite3.def")
+    assert final.endswith(f"{inputs} %*")
+    before, after = build.split("call :SQLITE_EXPORTS")
+    assert initial in before and final in after
+    append = 'set "TLIBS=%TLIBS% %STATIC_EXTRA%"'
+    assert build.count(append) == 1
+    setup = [line.strip() for line in before.split(initial)[0].splitlines()]
+    start = setup.index("if defined STATIC_EXTRA (")
+    assert setup[start:start + 3] == ["if defined STATIC_EXTRA (", append, ")"]
+
+
+def test_vec1_object_rules():
+    """The fragment owns only Vec1 compilation, including its generated header input."""
     rules = (BASE / "tool/vec1.msc").read_text()
-    assert "vec1" not in (driver + wrapper).lower()
-    assert driver.count('/f "%SQLITE_MAKEFILE%" %STATIC_RULES%') == 2
-    assert '!INCLUDE "$(TOP)\\Makefile.msc"' in wrapper
-    assert "libsqlite3.lib $(SQLITE3DLL) $(SQLITE3EXE): $(STATIC_EXTRA)" in wrapper
+    targets = {line for line in rules.splitlines()
+               if line and line[0] not in "#\t " and ":" in line}
+    assert targets == {
+        rf"vec1-{mode}.lo: tsrc\vec1.c $(SQLITE3H)" for mode in ("only", "dispatch", "avx2")
+    }
     assert all(token not in rules for token in ("!INCLUDE", "!IF", "TLIBS", "VEC1_AVX2"))
 
 
@@ -129,7 +149,7 @@ exit /b 0
     pytest.param("0", "0", True, id="without-vec1-hook"),
 ])
 def test_native_vec1(tmp_path, enabled, dual, alpha):
-    """Each selection uses an independent harness and build directory."""
+    """Build from scratch and verify selected objects, inherited inputs and linked clients."""
     archive = BASE / "out/cache/sqlite.zip"
     if not archive.is_file() or not all(shutil.which(t) for t in ("cl", "nmake", "dumpbin")):
         pytest.skip("requires the SQLite ZIP cache and an initialized MSVC prompt")
@@ -172,8 +192,21 @@ int main(int argc, char **argv){
     env = dict(os.environ, USE_ICU="0", USE_ZLIB="0", USE_EXTRAS="1", SQLITE_EXTRA="0",
                SQLITE_ENABLE_VEC1=enabled, VEC1_AVX2=dual,
                STATIC_EXTRA="stale.lo", STATIC_RULES="/f missing.msc")
+    env.pop("TLIBS", None)
+    if alpha:
+        # A caller-supplied object must survive when hooks append their own.
+        (root / "inherited.c").write_text("int tlibsMarker(void) { return 1; }\n")
+        subprocess.run(["cl", "/nologo", "/MT", "/c", "inherited.c"], cwd=root,
+                       check=True, env=env, timeout=60)
+        env["TLIBS"] = str(root / "inherited.obj")
     subprocess.run([env["COMSPEC"], "/d", "/c", "sqlite_msbuild.bat"], cwd=root,
                    check=True, env=env, timeout=300)
+    objects = {p.name for p in (out / "build").glob("vec1-*.lo")}
+    expected_objects = set()
+    if enabled == "1":
+        expected_objects = {"vec1-dispatch.lo", "vec1-avx2.lo"} if dual == "1" else {"vec1-only.lo"}
+    assert objects == expected_objects
+    assert (out / "build/alpha.lo").is_file() == alpha
     cli = [out / "bin/sqlite3.exe", "-batch", "-init", "NUL", ":memory:"]
     exports = (out / "lib/import/sqlite3.def").read_text().split()
     assert ("sqlite3Vec1Init" in exports) == (enabled == "1")
@@ -181,6 +214,7 @@ int main(int argc, char **argv){
     assert "sqlite3Vec1InitAVX2" not in exports
     lib = out / "lib/static/libsqlite3.lib"
     symbols = subprocess.check_output(["dumpbin", "/linkermember:2", lib], text=True)
+    assert ("tlibsMarker" in symbols) == alpha
     assert ("sqlite3Vec1InitAVX2" in symbols) == (dual == "1")
     expected = {"SELECT count(*) FROM pragma_module_list WHERE name='vec1'": enabled}
     if enabled == "1":
