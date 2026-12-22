@@ -56,7 +56,6 @@ Use `0` or `1`. Defaults apply when the variables are unset.
 | `USE_ZLIB` | `1` | Obtain and build ZLIB, or reuse it from this build. SQLite links ZLIB statically by default. Collect `zlib1.dll` only if present. |
 | `SQLITE_EXTRA` | `1` | Integrate the stock `ext\misc` modules. Any value other than `0` forces `USE_ZLIB=1`. Only `1` runs the extension stage. |
 | `USE_EXTRAS` | `1` | Run the [project extension hooks](#project-extension-hooks) beside the driver. Setting it to `0` skips the hooks and their downloads without changing `SQLITE_EXTRA` or `USE_ZLIB`. |
-| `SQLITE_ENABLE_ENVIRON` | Unset | The [InfoSchema hook](sqlite_ext_infoschema.bat) adds `-DSQLITE_ENABLE_ENVIRON` only for the exact value `1` and only when InfoSchema is selected. |
 
 ### Project extension hooks
 
@@ -65,7 +64,7 @@ Use `0` or `1`. Defaults apply when the variables are unset.
 | Extension | Switch and staging hook | Source and compilation | Prerequisites |
 |---|---|---|---|
 | [ICUex](https://github.com/pchemguy/SQLiteICUex) | `SQLITE_ENABLE_ICUEX` via [`sqlite_ext_icuex.bat`](sqlite_ext_icuex.bat) | `icuex.c`, amalgamated | `USE_ICU=1` supplies ICU. |
-| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | `SQLITE_ENABLE_INFOSCHEMA` via [`sqlite_ext_infoschema.bat`](sqlite_ext_infoschema.bat) | `infoschema.c`, amalgamated | SQLite virtual tables and metadata APIs. No external library. |
+| [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | `SQLITE_ENABLE_INFOSCHEMA` via [`sqlite_ext_infoschema.bat`](sqlite_ext_infoschema.bat). The hook adds `-DSQLITE_ENABLE_ENVIRON` only when `SQLITE_ENABLE_ENVIRON` (unset by default) is exactly `1`. | `infoschema.c`, amalgamated | SQLite virtual tables and metadata APIs. No external library. |
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | `SQLITE_ENABLE_PBLOB` via [`sqlite_ext_pblob.bat`](sqlite_ext_pblob.bat) | `pblob.c` with FP16 headers, amalgamated | SQLite’s private JSON code and [FP16 headers](#fp16-headers-for-pblob). No FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | `SQLITE_ENABLE_REGEXPMATCHES` via [`sqlite_ext_regexpmatches.bat`](sqlite_ext_regexpmatches.bat) | `regexpmatches.c`, amalgamated | SQLite’s private JSON code and the stock `regexp.c` engine (`SQLITE_EXTRA=1`), which must precede this source in the amalgamation. |
 | [Vec1](https://sqlite.org/vec1.html) | `SQLITE_ENABLE_VEC1` via [`sqlite_ext_vec1.bat`](sqlite_ext_vec1.bat) | SQLite’s `ext/vec1/vec1.c`, [separate objects](#static-vec1-integration) | SQLite source ZIP containing Vec1. |
