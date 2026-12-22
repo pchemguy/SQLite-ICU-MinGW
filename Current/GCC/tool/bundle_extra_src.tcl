@@ -27,8 +27,6 @@
 # stderr traces each scan, expansion, staging, and installation by default.
 # Set BUNDLE_EXTRA_SRC_TRACE=0 to disable tracing. Patched filenames and the
 # final counts of scanned and patched files go to stdout.
-#
-# https://chatgpt.com/c/6a62ecf5-5bb8-83eb-ba7a-7ce302cf962c
 
 source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tcl]
 

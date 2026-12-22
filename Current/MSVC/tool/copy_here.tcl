@@ -23,8 +23,6 @@
 #   tclsh copy_here.tcl "*.c" "*.h"
 #   tclsh copy_here.tcl "B:\src\include\*"
 #   tclsh copy_here.tcl "B:/src/include/*"
-#
-# https://chatgpt.com/c/6a6304a0-4120-83eb-a07a-3138ad187229
 
 source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tcl]
 

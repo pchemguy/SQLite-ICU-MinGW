@@ -41,8 +41,6 @@
 #              separately before replacement, with rollback on Windows Jim.
 #
 # FEATURES:    - Fully Idempotent: Safe for multi-pass execution in pipelines.
-#
-# https://gemini.google.com/app/a928354bab65795e
 #===============================================================================
 
 # ==============================================================================
