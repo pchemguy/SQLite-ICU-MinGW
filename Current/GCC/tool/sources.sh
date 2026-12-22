@@ -41,6 +41,19 @@ add_source() {
     macros+=("$2")
 }
 
+# Register a Make fragment ($1) and its optional NAME=value arguments in hook order.
+# The manifest records the fragment digest and each argument, including spaces.
+add_static_rules() {
+    (( $# >= 1 )) || die 'add_static_rules requires a makefile'
+    local rules=$1
+    shift
+    hook_inputs+=("$rules")
+    make_extensions+=(
+        -f "$rules"
+        "$@"
+    )
+}
+
 # Queue URL $1 for download to cache path $2 after all hooks have registered.
 register_download() {
     download_urls+=("$1")

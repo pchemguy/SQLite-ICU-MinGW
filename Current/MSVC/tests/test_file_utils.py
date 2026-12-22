@@ -1,0 +1,189 @@
+"""Portable file staging checks with SQLite's bootstrap Jim or Tcl 8.6."""
+
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+BASE = Path(__file__).resolve().parents[1]
+TOOL = BASE / "tool"
+
+
+@pytest.fixture
+def run(tmp_path):
+    jim = BASE / "out/build/jimsh0.exe"
+    tcl = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires jimsh0.exe or tclsh")
+
+    def invoke(script, *args, error=None):
+        result = subprocess.run([tcl, TOOL / script, *args], cwd=tmp_path,
+                                text=True, capture_output=True, timeout=15)
+        if error is None:
+            assert result.returncode == 0, result.stderr
+        else:
+            assert result.returncode != 0 and error in result.stderr, result.stderr
+
+    return invoke
+
+
+def test_source_alias(tmp_path, run):
+    # On Windows these arguments use native backslashes. The guard must run
+    # before the adapter attempts to parse the deliberately invalid fixture.
+    src = tmp_path / "upstream.c"
+    src.write_bytes(b"original")
+    (tmp_path / "sub dir").mkdir()
+    for dst in (src, tmp_path / "sub dir" / ".." / src.name):
+        run("patch_sqlite_vec1.tcl", src, dst, error="must differ")
+        assert src.read_bytes() == b"original"
+
+
+def test_windows_backslash_alias(tmp_path, run):
+    # Model Jim's full-path normalization without teaching dirname or tail
+    # to split on backslashes. This also runs on a case-sensitive host.
+    script = tmp_path / "windows.tcl"
+    script.write_text(r"""
+set adapter [lindex $argv 0]
+set argv [list {B:/SQLite/vec1.c} {b:\sqlite\VEC1.C}]
+set argc 2
+set ::tcl_platform(platform) windows
+set ::tcl_platform(engine) Jim
+rename file native_file
+proc file {op args} {
+    set path [lindex $args 0]
+    if {[string match -nocase b:* $path]} {
+        if {$op eq "exists"} { return 1 }
+        if {$op eq "normalize"} { return [string map {\\ /} $path] }
+    }
+    return [native_file $op {*}$args]
+}
+source $adapter
+""")
+    run(script, TOOL / "patch_sqlite_vec1.tcl", error="must differ")
+
+
+@pytest.mark.parametrize("failure", ["write", "install", "restore", "none"])
+def test_windows_jim_staging(tmp_path, run, failure):
+    # Force the Windows Jim branch even when testing on Unix. Inject failures
+    # only at the requested boundary. All other filesystem operations are real.
+    script = tmp_path / "fault.tcl"
+    script.write_text("""
+source [lindex $argv 0]
+set failure [lindex $argv 1]
+set ::tcl_platform(platform) windows
+set ::tcl_platform(engine) Jim
+proc pid {} {error "pid unavailable"}
+rename file native_file
+proc file {op args} {
+    if {$op eq "rename" && [lindex $args end] eq "output"} {
+        if {[lindex $args 0] eq "-force"} { error "unsafe forced replacement" }
+        if {$::failure eq "restore" ||
+            ($::failure eq "install" && [lindex $args 0] eq "output.1.tmp")} {
+            error "injected rename failure"
+        }
+    }
+    return [native_file $op {*}$args]
+}
+with_staged_file output ch {
+    puts -nonewline $ch new
+    if {$failure eq "write"} { error "injected write failure" }
+}
+""")
+    target = tmp_path / "output"
+    target.write_bytes(b"old")
+    occupied = [tmp_path / ("output.0." + suffix) for suffix in ("tmp", "tmp.orig")]
+    for item in occupied:
+        item.write_bytes(b"occupied")
+    backup = tmp_path / "output.1.tmp.orig"
+    errors = {"write": "injected write failure", "install": "injected rename failure",
+              "restore": "original retained at output.1.tmp.orig"}
+    run(script, TOOL / "file_utils.tcl", failure, error=errors.get(failure))
+    if failure == "restore":
+        assert not target.exists() and backup.read_bytes() == b"old"
+    else:
+        assert target.read_bytes() == (b"new" if failure == "none" else b"old")
+    assert all(item.read_bytes() == b"occupied" for item in occupied)
+    assert set(tmp_path.glob("output.*")) == set(occupied + ([backup] if failure == "restore" else []))
+
+
+def test_dispatcher_rollback(tmp_path, run):
+    """Keep the old dispatcher on failure and identify the generator on retry."""
+    module = tmp_path / "plugin.c"
+    module.write_text("int sqlite3PluginInit(sqlite3 *db){return 0;}\n")
+    dispatcher = tmp_path / "misc_ext_init.c"
+    dispatcher.write_bytes(b"/* previous dispatcher */\n")
+    wrapper = tmp_path / "dispatcher.tcl"
+    wrapper.write_text("""
+set patcher [lindex $argv 0]
+set argv [list plugin.c]
+set ::tcl_platform(platform) windows
+set ::tcl_platform(engine) Jim
+rename file native_file
+proc file {op args} {
+    if {$op eq "rename" && [lindex $args 0] eq "misc_ext_init.c.0.tmp"} {
+        error "dispatcher install failed"
+    }
+    return [native_file $op {*}$args]
+}
+source $patcher
+""")
+    run(wrapper, TOOL / "patch_sqlite_misc_autoext.tcl", error="dispatcher install failed")
+    assert dispatcher.read_bytes() == b"/* previous dispatcher */\n"
+    assert not list(tmp_path.glob("*.tmp*"))
+    run("patch_sqlite_misc_autoext.tcl", module)
+    generated = dispatcher.read_text()
+    header = generated.split("*/", 1)[0]
+    assert "patch_sqlite_misc_autoext.tcl" in header
+    assert "sqlite3ExtraAutoExtInit" in header
+    assert "rc = sqlite3PluginInit(db);" in generated
+
+
+def test_replace_preserves_unrelated_temp(tmp_path, run):
+    target = tmp_path / "test.txt"
+    target.write_bytes(b"One\r\nTWO\n")
+    occupied = tmp_path / "test.txt.tmp"
+    occupied.write_bytes(b"keep")
+    run("replace.tcl", target, "one", "1", "two", "2")
+    assert target.read_bytes() == b"1\r\n2\n"
+    assert occupied.read_bytes() == b"keep"
+
+
+def test_copy_files_and_directories(tmp_path, run):
+    src = tmp_path / "source"
+    (src / "include").mkdir(parents=True)
+    (src / "include/new.h").write_bytes(b"new")
+    (src / "demo.c").write_bytes(b"demo")
+    dest = tmp_path / "include"
+    dest.mkdir()
+    (dest / "old.h").write_bytes(b"old")
+    (tmp_path / "demo.c").write_bytes(b"old")
+    run("copy_here.tcl", r"source\*", "source/demo.c")
+    assert (tmp_path / "demo.c").read_bytes() == b"demo"
+    assert (dest / "new.h").read_bytes() == b"new"
+    assert not (dest / "old.h").exists()
+    run("copy_here.tcl", "include", error="overlap")
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_failed_copy_keeps_destination(tmp_path, run):
+    src = tmp_path / "source"
+    src.mkdir()
+    (src / "demo.c").write_bytes(b"new")
+    target = tmp_path / "demo.c"
+    target.write_bytes(b"old")
+    wrapper = tmp_path / "fail-copy.tcl"
+    wrapper.write_text("""
+set tool [lindex $argv 0]
+set argv [list source/demo.c]
+rename file native_file
+proc file {op args} {
+    if {$op eq "copy"} {error "injected copy failure"}
+    return [native_file $op {*}$args]
+}
+source $tool
+""")
+    run(wrapper, TOOL / "copy_here.tcl", error="injected copy failure")
+    assert target.read_bytes() == b"old"
+    assert not list(tmp_path.glob("*.tmp*"))

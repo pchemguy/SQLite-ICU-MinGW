@@ -19,6 +19,56 @@ def shell(script, *args, env=None):
                            "test", *map(str, args)], env=env, capture_output=True, text=True)
 
 
+def test_static_rules_preserve_arguments_and_order():
+    """Track each fragment and keep a space-separated object list in one argument."""
+    result = shell(r'''
+source "$1"
+hook_inputs=(alpha.c)
+make_extensions=()
+add_static_rules "my hooks/alpha.mk" "ALPHA_OBJS=alpha.o extra.o" "ALPHA_MODE=1"
+add_static_rules "my hooks/beta.mk"
+printf '%s\n' "${hook_inputs[@]}" "${make_extensions[@]}"
+''', SOURCES)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "alpha.c", "my hooks/alpha.mk", "my hooks/beta.mk",
+        "-f", "my hooks/alpha.mk", "ALPHA_OBJS=alpha.o extra.o", "ALPHA_MODE=1",
+        "-f", "my hooks/beta.mk",
+    ]
+
+
+@pytest.mark.parametrize("target", ["sqlite3", "libsqlite3.a", "libsqlite3.so"])
+def test_static_rules_vec1_link_order(tmp_path, target):
+    """Inspect the real Vec1 fragment after an earlier hook, one target at a time."""
+    (tmp_path / "tsrc").mkdir()
+    for path in ("tsrc/vec1.c", "sqlite3.h", "alpha.o"):
+        (tmp_path / path).touch()
+    # Print the variables visible to object recipes and to the final target.
+    (tmp_path / "Makefile").write_text(r"""
+libsqlite3.LIB = libsqlite3.a
+libsqlite3.DLL = libsqlite3.so
+LIBOBJ = sqlite3.o
+T.link = gcc
+T.compile = echo $@ / $(LIBOBJ) / $(T.link) /
+libsqlite3.a libsqlite3.so sqlite3: alpha.o
+libsqlite3.a libsqlite3.so: private LIBOBJ += alpha.o
+sqlite3: private T.link += alpha.o
+libsqlite3.a libsqlite3.so sqlite3:
+	echo $@ / $(LIBOBJ) / $(T.link) / $^
+""")
+    objects = "vec1-dispatch.o vec1-avx2.o"
+    output = subprocess.check_output(
+        ["make", "-s", "--no-print-directory", "-f", "Makefile", "-f", BASE / "tool/vec1.mk",
+         f"VEC1_OBJS={objects}", target], cwd=tmp_path, text=True, timeout=15,
+    ).splitlines()
+    assert sorted(line.split(" / ")[0] for line in output[:-1]) == sorted(objects.split())
+    assert all(line.split(" / ")[1:3] == ["sqlite3.o", "gcc"] for line in output[:-1])
+    inputs = f"alpha.o {objects}"
+    library = "sqlite3.o" if target == "sqlite3" else f"sqlite3.o {inputs}"
+    command = f"gcc {inputs}" if target == "sqlite3" else "gcc"
+    assert output[-1] == f"{target} / {library} / {command} / {inputs}"
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.calls.append(self.path)
@@ -84,7 +134,60 @@ def test_archive_requires_complete_source_root(tmp_path):
     assert shell(script, SOURCES, archive, tmp_path / "ambiguous").returncode
 
 
+def test_file_helpers_match_msvc():
+    other = BASE.parent / "MSVC/tool"
+    if not other.exists():
+        pytest.skip("standalone GCC checkout")
+    for name in ("file_utils", "patch_sqlite_vec1", "patch_sqlite_misc_autoext", "bundle_extra_src"):
+        script = f"{name}.tcl"
+        assert (BASE / "tool" / script).read_text() == (other / script).read_text()
+
+
+def test_vec1_symlink_alias(tmp_path):
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    source = tmp_path / "input.c"
+    source.write_bytes(b"original")
+    alias = tmp_path / "alias.c"
+    alias.symlink_to(source)
+    result = subprocess.run([tcl, BASE / "tool/patch_sqlite_vec1.tcl", source, alias],
+                            cwd=tmp_path, text=True, capture_output=True, timeout=15)
+    assert result.returncode != 0 and "must differ" in result.stderr
+    assert alias.is_symlink() and source.read_bytes() == b"original"
+
+
+def test_staged_writes_and_bundling(tmp_path):
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    src = tmp_path / "demo.c"
+    original = b'#include "demo.h"\r\n/* end */\n'
+    src.write_bytes(original)
+    (tmp_path / "demo.h").write_bytes(b"#define DEMO 1\n")
+    dangling = tmp_path / "demo.c.0.tmp"
+    dangling.symlink_to("missing")
+    script = tmp_path / "fail.tcl"
+    script.write_text("""
+source [lindex $argv 0]
+with_staged_file demo.c out {
+    puts $out partial
+    error "interrupted writer"
+}
+""")
+    result = subprocess.run([tcl, script, BASE / "tool/file_utils.tcl"], cwd=tmp_path,
+                            text=True, capture_output=True, timeout=15)
+    assert result.returncode != 0 and "interrupted writer" in result.stderr
+    assert src.read_bytes() == original
+    subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", "demo.c"], cwd=tmp_path,
+                   check=True, timeout=15)
+    assert b"#define DEMO 1" in src.read_bytes() and src.read_bytes().endswith(b"/* end */\n")
+    assert dangling.is_symlink() and not dangling.exists()
+    assert list(tmp_path.glob("*.tmp*")) == [dangling]
+
+
 def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
+    """Generate a toolchain-neutral dispatcher for both argument formats."""
     tclsh = shutil.which("tclsh")
     if not tclsh:
         pytest.skip("requires tclsh")
@@ -93,6 +196,10 @@ def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     subprocess.run([tclsh, BASE / "tool/patch_sqlite_misc_autoext.tcl", "two words.c", "one.c other.c"],
                    cwd=tmp_path, check=True)
     dispatcher = (tmp_path / "misc_ext_init.c").read_text()
+    header = dispatcher.split("*/", 1)[0]
+    assert "patch_sqlite_misc_autoext.tcl" in header
+    assert "sqlite3ExtraAutoExtInit" in header
+    assert "nmake" not in header.lower()
     for module in ("Demo", "One", "Other"):
         assert f"rc = sqlite3{module}Init(db);" in dispatcher
 
@@ -131,6 +238,8 @@ fi
     (["--preset", "unknown"], {}, "Unknown preset"),
     (["--preset", "full"], {"USE_ICU": "maybe"}, "must be 0 or 1"),
     ([], {"SQLITE_ENABLE_PBLOB": "yes"}, "SQLITE_ENABLE_PBLOB must be 0 or 1"),
+    ([], {"SQLITE_ENABLE_VEC1": "yes"}, "SQLITE_ENABLE_VEC1 must be 0 or 1"),
+    ([], {"VEC1_AVX2": "auto"}, "VEC1_AVX2 must be 0 or 1"),
     ([], {"SQLITE_ENABLE_INFOSCHEMA": "invalid"}, "SQLITE_ENABLE_INFOSCHEMA must be 0 or 1"),
     ([], {"USE_ICU": "0", "SQLITE_ENABLE_ICUEX": "1"}, "ICUex requires"),
     ([], {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "1"}, "RegexpMatches requires"),

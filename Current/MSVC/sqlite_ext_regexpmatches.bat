@@ -16,7 +16,7 @@ echo %WARN% Preparing SQLite RegexpMatches.
 echo:
 
 if "%SQLITE_ENABLE_REGEXPMATCHES%"=="0" (
-    echo %INFO% RegexpMatches extension is disabled via SQLITE_ENABLE_ICUEX=0, skipping.
+    echo %INFO% RegexpMatches extension is disabled via SQLITE_ENABLE_REGEXPMATCHES=0, skipping.
     exit /b 0
 )
 

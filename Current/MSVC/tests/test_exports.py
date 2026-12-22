@@ -52,13 +52,15 @@ def test_exports(tclsh, prefix, newline):
         b"    19 " + prefix + b"otherIcuexInit",
         b"    20 __sqlite3IcuexInit",
         b"    21 __imp__sqlite3IcuexInit",
+        b"    22 " + prefix + b"sqlite3Vec1Init",
+        b"    23 " + prefix + b"sqlite3Vec1InitAVX2",
         b"",
     ])
     result = parse(tclsh, data)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         b"EXPORTS", b"custom_extension_api", b"sqlite3ExtraAutoExtInit",
-        b"sqlite3Fts5Init", b"sqlite3IcuexInit", b"sqlite3_demo_init",
+        b"sqlite3Fts5Init", b"sqlite3IcuexInit", b"sqlite3Vec1Init", b"sqlite3_demo_init",
         b"sqlite3_open", b"sqlite3_version", b"sqlite3session_create",
     ]
 

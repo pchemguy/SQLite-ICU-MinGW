@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -10,7 +11,8 @@ import pytest
 HARNESS = Path(__file__).resolve().parents[1] / "sqlite_build.sh"
 CLIENT = Path(__file__).with_name("client.c")
 SWITCHES = ("USE_ICU", "SQLITE_EXTRA", "USE_EXTRAS", "SQLITE_ENABLE_ICUEX",
-            "SQLITE_ENABLE_PBLOB", "SQLITE_ENABLE_REGEXPMATCHES", "SQLITE_ENABLE_INFOSCHEMA")
+            "SQLITE_ENABLE_PBLOB", "SQLITE_ENABLE_REGEXPMATCHES", "SQLITE_ENABLE_INFOSCHEMA",
+            "SQLITE_ENABLE_VEC1", "VEC1_AVX2")
 
 # Each stock source has a distinctive registration on a library connection.
 # regexpi distinguishes ext/misc/regexp.c from upstream ICU's regexp().
@@ -25,7 +27,9 @@ PROJECT_FUNCTIONS = {
     "pblob": {("pblob_pack", 1), ("pblob_pack", 2), ("pblob_unpack", 1)},
     "regexpmatches": {("regexp_matches", 2), ("regexpi_matches", 2)},
 }
-ALL_PROJECT = frozenset(PROJECT_FUNCTIONS) | {"infoschema"}
+ALL_PROJECT = frozenset(PROJECT_FUNCTIONS) | {"infoschema", "vec1"}
+VEC1_ONLY = {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0", "SQLITE_ENABLE_PBLOB": "0",
+             "SQLITE_ENABLE_REGEXPMATCHES": "0", "SQLITE_ENABLE_INFOSCHEMA": "0"}
 
 
 def output(args, env=None):
@@ -36,7 +40,32 @@ def sql(command, query):
     return output([*command, query])
 
 
-def clients(prefix, tmp_path):
+def check_static_rules(inputs, expected):
+    """Verify fragment order, argument boundaries and file digests in the manifest."""
+    registrations = [inputs[i + 1:i + 3] for i, arg in enumerate(inputs) if arg == "-f"]
+    assert registrations == [[str(path), assignment] for path, assignment in expected]
+    for path, _ in expected:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert f"{digest}  {path}" in inputs
+
+
+def check_shared_client(shared, prefix, env=None):
+    """Inspect the dependencies and run the SQL probe in the same loader environment."""
+    dependencies = output(["ldd", shared], env)
+    assert "=> not found" not in dependencies, f"Unresolved dependencies for {shared}\n{dependencies}"
+    soname = "libsqlite3.so.0"
+    entries = [line for line in dependencies.splitlines() if line.lstrip().startswith(f"{soname} =>")]
+    assert len(entries) == 1, f"Expected one {soname} entry for {shared}\n{dependencies}"
+    loaded = Path(entries[0].split("=>", 1)[1].rsplit(" (", 1)[0].strip()).resolve()
+    expected = (prefix / "lib" / soname).resolve()
+    assert loaded == expected and prefix.resolve() in loaded.parents, (
+        f"{soname} resolved to {loaded}, expected {expected} inside {prefix}"
+    )
+    return output([shared, "SELECT sqlite_source_id(),sqlite_compileoption_used('EXTRA_AUTOEXT');"], env)
+
+
+def clients(prefix, tmp_path, *, check_deployment=False):
+    """Build both clients and preserve private dependency paths for all normal SQL checks."""
     env = dict(os.environ, PKG_CONFIG_PATH=str(prefix / "lib/pkgconfig"))
     flags = shlex.split(output(["pkg-config", "--cflags", "sqlite3"], env))
     cc = os.environ.get("CC", "gcc")
@@ -48,14 +77,14 @@ def clients(prefix, tmp_path):
         if target == static:
             libs[libs.index("-lsqlite3")] = str(local_lib / "libsqlite3.a")
         else:
-            libs.append(f"-Wl,-rpath,{local_lib}")
+            # Request RUNPATH so LD_LIBRARY_PATH can override the packaged SQLite.
+            libs.append(f"-Wl,--enable-new-dtags,-rpath,{local_lib}")
         subprocess.run([cc, *flags, CLIENT, "-o", target, *libs], check=True)
-    loader_env = dict(os.environ)
-    loader_env.pop("LD_LIBRARY_PATH", None)
-    resolved = output(["ldd", shared], loader_env)
-    sqlite_entry = next(line for line in resolved.splitlines() if "libsqlite3.so.0 =>" in line)
-    loaded = sqlite_entry.split("=>", 1)[1].split(" (", 1)[0].strip()
-    assert Path(loaded).resolve() == (local_lib / "libsqlite3.so.0").resolve()
+    identity = check_shared_client(shared, prefix)
+    if check_deployment:
+        deployment_env = os.environ.copy()
+        deployment_env.pop("LD_LIBRARY_PATH", None)
+        assert check_shared_client(shared, prefix, env=deployment_env) == identity
     assert "libsqlite3.so" not in output(["readelf", "-d", static])
     return [[shared], [static]]
 
@@ -68,6 +97,14 @@ def check_connection(command, icu, stock, project, shell=False):
         for kind, actual in (("function", functions), ("module", modules), ("collation", collations)):
             assert STOCK[kind] & actual == (STOCK[kind] if stock else set())
     assert ("icu_load_collation" in functions) == icu
+    assert ("vec1" in modules) == ("vec1" in project)
+    assert ("vec1_info" in functions) == ("vec1" in project)
+    if "vec1" in project:
+        assert sql(command, """
+            CREATE VIRTUAL TABLE v USING vec1(x);
+            INSERT INTO v VALUES(vec1_from_json('[1,0]'));
+            SELECT vec1_cos_distance(x,vec1_from_json('[0,1]'))=1 FROM v;
+        """) == "1"
     if icu:
         assert sql(command, "SELECT hex(lower('I','tr_TR'))") == "C4B1"
     assert {"UTF_CI", "UTF_CI_AI"} & collations == ({"UTF_CI", "UTF_CI_AI"} if "icuex" in project else set())
@@ -110,27 +147,50 @@ def check_connection(command, icu, stock, project, shell=False):
         assert sql(command, "PRAGMA trusted_schema") == "1"
 
 
+def test_shared_client_rejects_competing_sqlite(build_root, tmp_path, monkeypatch):
+    """Reject a different file even when it has the same SONAME and version."""
+    env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
+    env["OUT_DIR"] = str(build_root)
+    subprocess.run([HARNESS, "--preset", "bare"], env=env, cwd=tmp_path, check=True)
+    prefix = build_root / "package"
+    packaged = prefix / "lib/libsqlite3.so.0"
+    other = tmp_path / "competing sqlite"
+    other.mkdir()
+    competing = other / packaged.name
+    shutil.copyfile(packaged, competing)
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(other), prepend=os.pathsep)
+    with pytest.raises(AssertionError, match=r"libsqlite3\.so\.0 resolved to") as error:
+        clients(prefix, tmp_path)
+    assert str(competing.resolve()) in str(error.value)
+    assert str(packaged.resolve()) in str(error.value)
+
+
 @pytest.mark.parametrize(("preset", "overrides", "icu", "stock", "project"), [
     pytest.param("bare", {}, False, False, set(), id="bare"),
     pytest.param("bare-icu", {}, True, False, set(), id="bare-icu"),
     pytest.param("bare-icu-ext", {}, True, True, set(), id="bare-icu-ext"),
     pytest.param("full", {}, True, True, ALL_PROJECT, id="full"),
+    pytest.param("full", {"SQLITE_ENABLE_VEC1": "0"}, True, True, ALL_PROJECT - {"vec1"}, id="no-vec1"),
     pytest.param("full", {"SQLITE_ENABLE_ICUEX": "0"}, True, True, ALL_PROJECT - {"icuex"}, id="no-icuex"),
     pytest.param("full", {"SQLITE_ENABLE_PBLOB": "0"}, True, True, ALL_PROJECT - {"pblob"}, id="no-pblob"),
     pytest.param("full", {"SQLITE_ENABLE_REGEXPMATCHES": "0"}, True, True, ALL_PROJECT - {"regexpmatches"}, id="no-regexpmatches"),
     pytest.param("full", {"SQLITE_ENABLE_INFOSCHEMA": "0"}, True, True, ALL_PROJECT - {"infoschema"}, id="no-infoschema"),
     pytest.param("full", {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "0"},
-                 True, False, {"icuex", "pblob", "infoschema"}, id="project-only"),
+                 True, False, {"icuex", "pblob", "infoschema", "vec1"}, id="project-only"),
+    pytest.param("bare", VEC1_ONLY, False, False, {"vec1"}, id="vec1-only"),
+    pytest.param("bare", dict(VEC1_ONLY, VEC1_AVX2="0"), False, False, {"vec1"}, id="vec1-scalar"),
     pytest.param("bare", {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0", "SQLITE_ENABLE_PBLOB": "0",
-                          "SQLITE_ENABLE_REGEXPMATCHES": "0"}, False, False, {"infoschema"}, id="infoschema-only"),
+                          "SQLITE_ENABLE_REGEXPMATCHES": "0", "SQLITE_ENABLE_VEC1": "0"},
+                 False, False, {"infoschema"}, id="infoschema-only"),
 ])
-def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, project):
+def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, project, pytestconfig):
     env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
     env.update(overrides, OUT_DIR=str(build_root))
     infoschema_source = build_root / "cache/SQLiteInfoSchema/src/infoschema.c"
     was_cached = infoschema_source.is_file()
     subprocess.run([HARNESS, "--preset", preset], cwd=tmp_path, env=env, check=True)
-    assert "-DSQLITE_TRUSTED_SCHEMA=1" in (build_root / "build/build-inputs.txt").read_text().splitlines()
+    inputs = (build_root / "build/build-inputs.txt").read_text().splitlines()
+    assert "-DSQLITE_TRUSTED_SCHEMA=1" in inputs
     assert infoschema_source.is_file() == (was_cached or "infoschema" in project)
 
     # Copy only the redistributable prefix and validate its symlinks and .pc.
@@ -143,8 +203,24 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
     assert "Library soname: [libsqlite3.so.0]" in output(["readelf", "-d", library])
     assert not list((prefix / "lib").glob("libicu*")) and not list((prefix / "lib").glob("libz.*"))
 
-    check_connection([prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"], icu, stock, project, shell=True)
-    for command in clients(prefix, tmp_path):
+    shell = [prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
+    members = output(["ar", "t", prefix / "lib/libsqlite3.a"]).splitlines()
+    objects = [name for name in members if name.startswith("vec1-")]
+    rules = HARNESS.parent / "tool/vec1.mk"
+    if "vec1" in project:
+        target = output([env.get("CC", "gcc"), "-dumpmachine"]).split("-")[0]
+        dual = target in {"x86_64", "i386", "i486", "i586", "i686"} and overrides.get("VEC1_AVX2") != "0"
+        assert objects == (["vec1-dispatch.o", "vec1-avx2.o"] if dual else ["vec1-only.o"])
+        check_static_rules(inputs, [(rules, "VEC1_OBJS=" + " ".join(objects))])
+        if not dual:
+            assert "(Scalar," in sql(shell, "SELECT vec1_info()")
+        assert "vec1HasAvx2" not in (build_root / "build/sqlite3.c").read_text()
+    else:
+        assert not objects
+        check_static_rules(inputs, [])
+        assert not any(line.startswith("VEC1_OBJS=") or line.endswith(str(rules)) for line in inputs)
+    check_connection(shell, icu, stock, project, shell=True)
+    for command in clients(prefix, tmp_path, check_deployment=pytestconfig.getoption("--check-deployment")):
         check_connection(command, icu, stock, project)
     if preset == "full" and not overrides:
         verify_cached_rebuild(build_root, tmp_path, env)
@@ -180,6 +256,58 @@ int sqlite3DropinInit(sqlite3 *db){
     hook.unlink()
     subprocess.run([driver, "--preset", "full"], env=env, check=True)
     assert sql(cli, present) == "0"
+
+
+def test_static_hooks(build_root, tmp_path, pytestconfig):
+    """Two hooks own their prerequisites and link inputs without any Vec1 files."""
+    harness = tmp_path / "static hooks"
+    harness.mkdir()
+    driver = harness / HARNESS.name
+    shutil.copy2(HARNESS, driver)
+    shutil.copytree(HARNESS.parent / "tool", harness / "tool",
+                    ignore=shutil.ignore_patterns("*vec1*"))
+    for name, value in (("alpha", 17), ("beta", 25)):
+        (harness / f"{name}.c").write_text(f"""
+#include "sqlite3.h"
+static void probe(sqlite3_context *ctx, int argc, sqlite3_value **argv){{
+    sqlite3_result_int(ctx, {value});
+}}
+int sqlite3{name.title()}Init(sqlite3 *db){{
+    return sqlite3_create_function(db, "{name}_probe", 0, SQLITE_UTF8, 0, probe, 0, 0);
+}}
+""")
+        (harness / f"sqlite_ext_{name}.sh").write_text(f"""
+stage_{name}() {{ cp -- "$base/{name}.c" "$tsrc/"; }}
+prepare_steps+=(stage_{name})
+hook_inputs+=("$base/{name}.c")
+macros+=({name.upper()})
+separate_names+=({name}.c)
+add_static_rules "$base/tool/{name}.mk" "{name.upper()}_OBJS={name}.o"
+""")
+        objects = f"$({name.upper()}_OBJS)"
+        (harness / f"tool/{name}.mk").write_text(
+            f"$(libsqlite3.LIB) $(libsqlite3.DLL) sqlite3$(T.exe): {objects}\n"
+            f"$(libsqlite3.LIB) $(libsqlite3.DLL): private LIBOBJ += {objects}\n"
+            f"sqlite3$(T.exe): private T.link += {objects}\n\n"
+            f"{name}.o: tsrc/{name}.c sqlite3.h\n"
+            "\t$(T.compile) -I. -fPIC -DSQLITE_CORE -c $< -o $@\n"
+        )
+
+    env = dict(os.environ, USE_EXTRAS="1", USE_ICU="0", SQLITE_EXTRA="0", OUT_DIR=str(build_root))
+    subprocess.run([driver, "--preset", "bare"], env=env, check=True)
+    prefix = build_root / "package"
+    manifest = (build_root / "build/build-inputs.txt").read_text().splitlines()
+    check_static_rules(manifest, [
+        (harness / "tool/alpha.mk", "ALPHA_OBJS=alpha.o"),
+        (harness / "tool/beta.mk", "BETA_OBJS=beta.o"),
+    ])
+    assert output(["ar", "t", prefix / "lib/libsqlite3.a"]).splitlines() == [
+        "sqlite3.o", "alpha.o", "beta.o"
+    ]
+    shell = [prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
+    commands = clients(prefix, tmp_path, check_deployment=pytestconfig.getoption("--check-deployment"))
+    for command in [shell, *commands]:
+        assert sql(command, "SELECT alpha_probe(),beta_probe()") == "17|25"
 
 
 def verify_cached_rebuild(root, tmp_path, env):

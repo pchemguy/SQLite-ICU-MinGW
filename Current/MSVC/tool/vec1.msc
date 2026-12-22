@@ -1,0 +1,28 @@
+# ============================================================================
+# FILE:    vec1.msc
+# PURPOSE: Build the Vec1 objects required by the SQLite archive, DLL and shell.
+# INPUT:   VEC1_OBJS from the hook, the staged tsrc\vec1.c, SQLite's generated
+#          header and the compiler settings from Makefile.msc.
+# USAGE:   sqlite_ext_vec1.bat adds this file to STATIC_RULES. NMake reads
+#          it with /f after SQLite's Makefile.msc in both build invocations.
+# ROLE:    Add prerequisites to the existing targets and define the three
+#          object recipes. The hook appends the selected objects to TLIBS.
+#          SQLite retains its own librarian and linker commands.
+# ============================================================================
+
+libsqlite3.lib $(SQLITE3DLL) $(SQLITE3EXE): $(VEC1_OBJS)
+
+# LTCOMPILE inherits SQLite's TCC, CRT, debug settings and per-target /Fo, /Fd.
+VEC1_FLAGS = $(CORE_CCONV_OPTS) -DSQLITE_CORE -DVEC1_STATIC
+
+# Baseline implementation and CPU selection for the dual build.
+vec1-dispatch.lo: tsrc\vec1.c $(SQLITE3H)
+	$(LTCOMPILE) $(VEC1_FLAGS) -DVEC1SIMD=SCALAR -c tsrc\vec1.c
+
+# Only this implementation may require AVX2 and FMA.
+vec1-avx2.lo: tsrc\vec1.c $(SQLITE3H)
+	$(LTCOMPILE) $(VEC1_FLAGS) -DVEC1SIMD=AVX2 -arch:AVX2 -c tsrc\vec1.c
+
+# Leave VEC1SIMD undefined to avoid a reference to the AVX2 bridge.
+vec1-only.lo: tsrc\vec1.c $(SQLITE3H)
+	$(LTCOMPILE) $(VEC1_FLAGS) -DVEC1_TEST_SCALAR -c tsrc\vec1.c

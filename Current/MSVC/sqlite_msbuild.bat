@@ -12,6 +12,11 @@
 ::   project extensions via sqlite_ext_* hooks, DLL export/import-library
 ::   generation, and final artifact collection.
 ::
+::   Static hooks set STATIC_EXTRA=1 to request the dispatcher and append
+::   their own link inputs to TLIBS. Both build calls pass STATIC_RULES
+::   after SQLite's Makefile.msc so each fragment can add prerequisites
+::   to SQLite's targets and supply its own object recipes.
+::
 ::   Conda is the only ICU provider. Staging preserves the existing include,
 ::   library, and binary paths used by the SQLite build and packaging steps.
 ::   The active Conda and MSVC environments must target the same architecture.
@@ -290,6 +295,8 @@ exit /b 0
 set "SECTION=BUILD_OPTIONS"
 
 set "SQLITE_MAKEFILE=%SQLITEDIR%\Makefile.msc"
+set "STATIC_EXTRA="
+set "STATIC_RULES="
 set "SESSION=1"
 set "RBU=1"
 set "API_ARMOR=1"
@@ -756,7 +763,10 @@ for %%P in ("%~dp0sqlite_ext_*") do (
     call "%%~P" || exit /b !ERRORLEVEL!
 )
 
-if not "%SQLITE_EXTRA%"=="1" if defined EXTRA_SRC (
+set "NEED_DISPATCHER="
+if defined EXTRA_SRC (set "NEED_DISPATCHER=1")
+if defined STATIC_EXTRA (set "NEED_DISPATCHER=1")
+if not "%SQLITE_EXTRA%"=="1" if defined NEED_DISPATCHER (
     set OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit
     
     rem IMPORTANT - Place misc_ext_init.c in the processing queue BEFORE custom
@@ -782,7 +792,8 @@ set "SECTION=SQLITE_BUILD"
 
 cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
-nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" sqlite3.def
+nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% sqlite3.def
+
 if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Error creating sqlite3.def
     exit /b %ERRORLEVEL%
@@ -792,7 +803,7 @@ if not "%ERRORLEVEL%"=="0" (
 
 call :SQLITE_EXPORTS || exit /b !ERRORLEVEL!
 
-nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %*
+nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% %*
 if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Error building SQLite.
     exit /b %ERRORLEVEL%
