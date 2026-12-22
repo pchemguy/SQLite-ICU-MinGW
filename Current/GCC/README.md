@@ -69,7 +69,7 @@ Each shipped project hook defaults on when `USE_EXTRAS=1`. Set its individual sw
 | [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema) | `SQLITE_ENABLE_INFOSCHEMA` via [`sqlite_ext_infoschema.sh`](sqlite_ext_infoschema.sh) | `infoschema.c`, amalgamated | SQLite virtual tables and metadata APIs. No external library. |
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | `SQLITE_ENABLE_PBLOB` via [`sqlite_ext_pblob.sh`](sqlite_ext_pblob.sh) | `pblob.c` with FP16 headers, amalgamated | SQLite’s private JSON code and FP16 headers staged into `tsrc`. No FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | `SQLITE_ENABLE_REGEXPMATCHES` via [`sqlite_ext_regexpmatches.sh`](sqlite_ext_regexpmatches.sh) | `regexpmatches.c`, amalgamated | SQLite’s private JSON code and stock `regexp.c` (`SQLITE_EXTRA=1`), earlier in the amalgamation. |
-| [Vec1](https://sqlite.org/vec1.html) | `SQLITE_ENABLE_VEC1` via [`sqlite_ext_vec1.sh`](sqlite_ext_vec1.sh) | SQLite’s `ext/vec1/vec1.c`, [separate objects](#static-vec1-integration) | SQLite source ZIP containing Vec1. |
+| [Vec1](https://sqlite.org/vec1.html) | `SQLITE_ENABLE_VEC1` via [`sqlite_ext_vec1.sh`](sqlite_ext_vec1.sh). If [`VEC1_AVX2`](#choose-a-vec1-mode) is undefined, the hook automatically sets it to `1` for x86 and x86-64 targets and `0` otherwise. | SQLite’s `ext/vec1/vec1.c`, [separate objects](#static-vec1-integration) | SQLite source ZIP containing Vec1. |
 
 See [project and stock extension checks](#project-and-stock-extension-checks) for the interfaces. Use separate output roots to keep variants available at the same time.
 
