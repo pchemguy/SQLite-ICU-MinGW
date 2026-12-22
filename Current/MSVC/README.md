@@ -56,8 +56,6 @@ Use `0` or `1`. Defaults apply when the variables are unset.
 | `USE_ZLIB` | `1` | Obtain and build ZLIB, or reuse it from this build. SQLite links ZLIB statically by default. Collect `zlib1.dll` only if present. |
 | `SQLITE_EXTRA` | `1` | Integrate the stock `ext\misc` modules. Any value other than `0` forces `USE_ZLIB=1`. Only `1` runs the extension stage. |
 | `USE_EXTRAS` | `1` | Run the [project extension hooks](#project-extension-hooks) beside the driver. Setting it to `0` skips the hooks and their downloads without changing `SQLITE_EXTRA` or `USE_ZLIB`. |
-| `SQLITE_ENABLE_VEC1` | `1` | Include [static Vec1](#static-vec1-integration) when project hooks run. |
-| `VEC1_AVX2` | `1` on x86/x64 | Build the dual implementation. Use `0` for scalar only. |
 | `SQLITE_ENABLE_ENVIRON` | Unset | The [InfoSchema hook](sqlite_ext_infoschema.bat) adds `-DSQLITE_ENABLE_ENVIRON` only for the exact value `1` and only when InfoSchema is selected. |
 
 ### Project extension hooks

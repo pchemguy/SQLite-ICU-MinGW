@@ -52,8 +52,6 @@ The helper installs only the missing packages from this table for the selected f
 | `USE_ICU` | Enable upstream SQLite ICU functions and ICU collations. |
 | `SQLITE_EXTRA` | Integrate the stock `ext/misc` modules. The compression and SQL archive modules require zlib. |
 | `USE_EXTRAS` | Run the project hooks. Setting it to `0` skips all project downloads without disabling stock modules. |
-| `SQLITE_ENABLE_VEC1` | Enable [static Vec1](#static-vec1-integration) when project hooks run. |
-| `VEC1_AVX2` | Compile scalar and AVX2 implementations (`1`) or only scalar (`0`). |
 
 `bare` selects dependencies and extensions. It does not reset SQLite to upstream compile defaults. All presets enable session support, FTS3/4/5, RTree, GeoPoly, column metadata, DBPAGE, DBSTAT, and carray. The [base compile flags](./sqlite_build.sh) also enable RBU, API armor, and STAT4, disable double-quoted string literals (`SQLITE_DQS=0`), and enable foreign keys by default.
 
@@ -87,7 +85,7 @@ SQLITE_EXTRA=0 SQLITE_ENABLE_REGEXPMATCHES=0 OUT_DIR="$root" ./sqlite_build.sh -
 
 ### Choose a Vec1 mode
 
-The `full` preset enables the hook. `SQLITE_ENABLE_VEC1=0` disables just Vec1. `USE_EXTRAS=0` skips the entire project hook group. With Vec1 enabled, `VEC1_AVX2` defaults to `1` for x86 and x86-64 compiler targets and `0` elsewhere. Both switches accept `0` or `1`. Selecting AVX2 explicitly on a non-x86 target fails during hook selection.
+The `full` preset enables the hook. `SQLITE_ENABLE_VEC1=0` disables just Vec1. `USE_EXTRAS=0` skips the entire project hook group. Set `VEC1_AVX2=1` to compile both scalar and AVX2 implementations or `VEC1_AVX2=0` to compile only the scalar implementation. With Vec1 enabled, `VEC1_AVX2` defaults to `1` for x86 and x86-64 compiler targets and `0` elsewhere. Both switches accept `0` or `1`. Selecting AVX2 explicitly on a non-x86 target fails during hook selection.
 
 Choose one example. Each sets `root` in the current shell. An inline `OUT_DIR` assignment by itself lasts only for the build command.
 
