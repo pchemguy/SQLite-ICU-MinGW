@@ -4,9 +4,9 @@ This project provides a customizable SQLite build harness for Linux. [sqlite_bui
 
 **Feature highlights**
 
-- **[Extended SQLite configuration](#presets-and-extensions).** The default build includes FTS5 full-text search, STAT4 query planner statistics, session support, resumable bulk updates, and ICU-based Unicode processing. Presets and individual switches control the optional components.
-- **[Stock extension integration](#source-preparation-and-registration).** Selected extensions from SQLite’s `ext/misc` directory, including CSV, decimal arithmetic, regular expressions, and `generate_series`, are incorporated directly into the SQLite amalgamation (`sqlite3.c`).
-- **[Custom extension integration](#project-extension-hooks).** A modular hook architecture applies the same source preparation and registration machinery to custom extensions, including ICUex, InfoSchema, PBLOB, and RegexpMatches.
+- **[Extended SQLite configuration](#presets-and-extensions).** All presets include FTS5 full-text search, STAT4 query planner statistics, session support, and resumable bulk updates. The default configuration also enables ICU-based Unicode processing.
+- **[Stock extension integration](#project-and-stock-extension-checks).** Selected extensions from SQLite’s `ext/misc` directory, including CSV, decimal arithmetic, regular expressions, and `generate_series`, are incorporated directly into the SQLite amalgamation (`sqlite3.c`).
+- **[Custom extension integration](#project-extension-hooks).** Four project hooks integrate ICUex, InfoSchema, PBLOB, and RegexpMatches into the amalgamation using the same source preparation and registration machinery. A fifth hook handles Vec1 separately.
 - **[Automatic extension initialization](#source-preparation-and-registration).** The harness adapts loadable extension entry points where necessary and generates a common dispatcher that initializes the selected extensions on every new database connection. Applications require no separate extension shared objects or explicit loading calls.
 - **[Built-in vector search](#static-vec1-integration).** SQLite’s Vec1 extension is compiled separately and linked statically into the SQLite targets. On x86 and x86-64, the default build includes both scalar and AVX2 implementations, with runtime selection based on processor capabilities. Other targets default to scalar compilation.
 
@@ -582,6 +582,8 @@ If the checkout path contains spaces, replace `./out-tests` with a dedicated abs
 ```bash
 python3 -m pytest -v -rs tests/test_harness.py tests/test_presets.py --build-root ./out-tests
 ```
+
+For an optional [deployment check](#shared-sqlite), append `--check-deployment` to the pytest command above. The tests repeat `ldd` and the shared client’s SQL probe with `LD_LIBRARY_PATH` unset for both commands. All dependencies must resolve without the override. The client must still load the packaged SQLite library and report the same source ID and `EXTRA_AUTOEXT` flag.
 
 - [Helper tests](./tests/test_harness.py) also exercise cache, downloads, archive layout, and dependency handling with local fixtures.
 - [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact. `test_static_hooks` removes all Vec1 tools from a private harness and registers independent `alpha` and `beta` hooks. It checks both functions on all three products, the exact archive members, and the order, assignments, and digests of both Make fragments in the manifest.

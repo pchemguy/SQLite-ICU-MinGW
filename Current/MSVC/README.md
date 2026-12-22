@@ -4,9 +4,9 @@ This project provides a customizable SQLite build harness for Windows. [sqlite_m
 
 **Feature highlights**
 
-- **[Extended SQLite configuration](#presets-and-extensions).** The default build includes FTS5 full-text search, STAT4 query planner statistics, session support, resumable bulk updates, and ICU-based Unicode processing. Presets and individual switches control the optional components.
+- **[Extended SQLite configuration](#presets-and-extensions).** All presets include FTS5 full-text search, STAT4 query planner statistics, session support, and resumable bulk updates. The default configuration also enables ICU-based Unicode processing.
 - **[Stock extension integration](#stock-sqlite-extensions).** Selected extensions from SQLite’s `ext/misc` directory, including CSV, decimal arithmetic, regular expressions, and `generate_series`, are incorporated directly into the SQLite amalgamation (`sqlite3.c`).
-- **[Custom extension integration](#project-extension-hooks).** A modular hook architecture applies the same source preparation and registration machinery to custom extensions, including ICUex, InfoSchema, PBLOB, and RegexpMatches.
+- **[Custom extension integration](#project-extension-hooks).** Four project hooks integrate ICUex, InfoSchema, PBLOB, and RegexpMatches into the amalgamation using the same source preparation and registration machinery. A fifth hook handles Vec1 separately.
 - **[Automatic extension initialization](#how-extensions-enter-the-amalgamation).** The harness adapts loadable extension entry points where necessary and generates a common dispatcher that initializes the selected extensions on every new database connection. Applications require no separate extension DLLs or explicit loading calls.
 - **[Built-in vector search](#static-vec1-integration).** SQLite’s Vec1 extension is compiled separately and linked statically into the SQLite targets. The default build includes both scalar and AVX2 implementations, with runtime selection based on CPU and operating system capabilities. Separate compilation confines AVX2-specific compiler settings to the optimized implementation.
 
@@ -587,6 +587,8 @@ SQLITE_TRUSTED_SCHEMA=1
 SQLITE_USE_URI=1
 SQLITE_SOUNDEX
 ```
+
+SQLite’s `Makefile.msc` enables FTS5 through its standard `OPT_FEATURE_FLAGS` when `MINIMAL_AMALGAMATION=0` (the upstream default). The harness supplies the additional FTS4 definition through `OPT_XTRA`.
 
 With `SQLITE_TRUSTED_SCHEMA=1`, `PRAGMA trusted_schema` returns `1` on a fresh library connection. The SQLite CLI sets its own connection to `OFF` during normal startup.
 
