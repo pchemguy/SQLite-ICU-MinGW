@@ -789,7 +789,9 @@ cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
 rem Both the export scan and final targets must use the same object graph.
 
-if defined STATIC_EXTRA set "SQLITE_MAKEFILE=%TOOLDIR%\static_extra.msc"
+if defined STATIC_EXTRA (
+    set "TLIBS=%TLIBS% %STATIC_EXTRA%"
+)
 
 nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% sqlite3.def
 if not "%ERRORLEVEL%"=="0" (
