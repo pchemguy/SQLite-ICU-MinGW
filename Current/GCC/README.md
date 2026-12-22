@@ -355,7 +355,7 @@ After the stock list and project hooks have registered their inputs, the [driver
 
 The driver selects the interpreter for extension preparation after the target tree exists. The [initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) scans ordinary and separate sources together from `tsrc`. The driver verifies each initializer guard, runs the [include bundler](./tool/bundle_extra_src.tcl) on the ordinary sources only, then writes the readiness stamp. Separate implementations remain outside `EXTRA_SRC`.
 
-The [patcher](./tool/patch_sqlite_misc_autoext.tcl) defines `SQLITE_AUTOEXT_LIST` in the dispatcher so later sources can consume it. Each defined `SQLITE_ENABLE_*` guard contributes a quoted lowercase name and a trailing comma. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) adds its selected SQLite built-ins and the array brackets, then reads the list with `json_each()`. Refresh a cached `infoschema.c` that predates this format before rebuilding.
+The [patcher](./tool/patch_sqlite_misc_autoext.tcl) defines `SQLITE_AUTOEXT_LIST` in the dispatcher so later sources can consume it. Each defined `SQLITE_ENABLE_*` guard contributes a quoted lowercase name and a trailing comma. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) adds its selected SQLite built-ins and the array brackets, then reads the list with `json_each()`.
 
 ### Shared Tcl file handling
 
@@ -377,9 +377,7 @@ Use a static hook when a source needs its own compiler flags or several implemen
 | `prepare_steps`, `hook_inputs` | Stage the source after `.target_source` and include its inputs in the build manifest. |
 | `add_static_rules FRAGMENT [NAME=value ...]` | Append `-f FRAGMENT` and any Make variable assignments to `make_extensions`. Record the fragment in `hook_inputs` for hashing. |
 
-The [registration helper](./tool/sources.sh) preserves hook order and argument boundaries. Quote each assignment as a single argument, even when it lists multiple objects. The driver records the ordered arguments and the fragment digests in `build-inputs.txt`. Changing the selection or a registered fragment triggers [reconfiguration](#source-cache).
-
-To migrate an existing hook that passed bare object names, group them in an extension-specific assignment such as `"ALPHA_OBJS=alpha.o extra.o"`. Add the prerequisites and link inputs to the extension’s own fragment as shown in the [worked example](#add-an-independently-compiled-extension).
+The [registration helper](./tool/sources.sh) preserves hook order and argument boundaries. Quote each assignment so the shell passes a list such as `"ALPHA_OBJS=alpha.o extra.o"` as one argument. The driver records the ordered arguments and the fragment digests in `build-inputs.txt`. Changing the selection or a registered fragment triggers [reconfiguration](#source-cache).
 
 The driver uses `macros` to decide whether to generate the dispatcher. With only static hooks enabled, `EXTRA_SRC` contains just `tsrc/misc_ext_init.c`. With no static hooks enabled, the final Make invocation reads only SQLite’s configured Makefile and the files it includes.
 
@@ -480,7 +478,7 @@ alpha.o: tsrc/alpha.c sqlite3.h
 
 #### Implementation and MSVC comparison
 
-GCC shares the registration contract of the [MSVC harness](../MSVC/README.md#static-vec1-integration). SQLite generates one caller in the amalgamation. GCC compiles the implementation separately so a single x86 binary can use scalar or AVX2 code. The driver supplies the additional rules to GNU Make and publishes the same CLI, shared library, and static archive as before. [Vec1](https://sqlite.org/vec1.html) comes from the SQLite source ZIP. It needs no separate download, loadable module, Python build step, or additional service.
+The GCC and [MSVC](../MSVC/README.md#static-vec1-integration) harnesses compile [Vec1](https://sqlite.org/vec1.html) into separate objects. The dispatcher in `sqlite3.c` calls `sqlite3Vec1Init` for each connection. A single x86 binary can select scalar or AVX2 code at runtime. The SQLite source ZIP includes Vec1, so the build needs no separate download, loadable module, Python build step, or additional service.
 
 | Decision | GCC implementation | MSVC counterpart |
 |---|---|---|

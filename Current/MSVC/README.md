@@ -364,7 +364,7 @@ Downloads, archive extraction, and ICU staging use different reuse rules.
 
 To reset the **same** build completely, move aside that base’s generated `out` directory after retaining any artifacts you need. For a **different** architecture, configuration, or dependency installation, use a separate base.
 
-If the adapter rejects a snapshot, compare its initialization and CPU detection code with the expected fragments in [the Tcl adapter](tool/patch_sqlite_vec1.tcl) before updating it. An older cached ZIP may lack `ext\vec1\vec1.c`. Refresh both the ZIP and the extracted tree in that case. The driver does not invalidate previous generated sources when a hook is removed.
+If the cached ZIP lacks `ext\vec1\vec1.c`, refresh both the ZIP and the extracted tree. If [the Tcl adapter](tool/patch_sqlite_vec1.tcl) rejects the source, compare the initializer and CPU detection code in `vec1.c` with the fragments the adapter expects. Removing a hook does not invalidate generated sources.
 
 ### Reproducing a build
 
@@ -659,7 +659,7 @@ Both compilation paths share one [per-connection dispatcher](tool/patch_sqlite_m
 4. **Order the amalgamation inputs.** With stock enabled, `:EXTRA_SRC_STOCK` appends the stock files and dispatcher and sets `SQLITE_EXTRA_AUTOEXT`. Otherwise, `:EXTRA_SRC_THIRD` prepends the dispatcher and sets the definition when either `EXTRA_SRC` or `STATIC_EXTRA` is nonempty. The dispatcher always precedes project sources.
 5. **Compile both paths.** `Makefile.msc` passes `EXTRA_SRC` to `mksqlite3c.tcl`. Amalgamated sources share SQLite’s translation unit, so RegexpMatches can use the preceding `regexp.c` implementation. [Static extension hooks](#static-extension-hooks) supply separate objects for the same dispatcher.
 
-The dispatcher defines `SQLITE_AUTOEXT_LIST` for later sources in the amalgamation. Each defined initializer guard contributes a quoted lowercase name followed by a comma. Later patcher runs preserve the previous guard spellings. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) supplies the array brackets and the selected SQLite built-ins. Refresh an older `out\cache\SQLiteInfoSchema\src\infoschema.c` and regenerate the dispatcher together when changing formats.
+The dispatcher defines `SQLITE_AUTOEXT_LIST` for later sources in the amalgamation. Each defined initializer guard contributes a quoted lowercase name followed by a comma. The patcher preserves guard names when it merges registrations. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) supplies the array brackets and the selected SQLite built-ins.
 
 ### Static extension hooks
 
@@ -730,7 +730,7 @@ Keep `vec1.c` out of `EXTRA_SRC`. Including it there as well would duplicate the
        %STATIC_RULES% sqlite3.def
    ```
 
-2. **Replace `sqlite3.def`.** `:SQLITE_EXPORTS` captures `dumpbin /linkermember:2 libsqlite3.lib` output in `exports.txt` and passes it to [generate_exports.tcl](tool/generate_exports.tcl) using the existing `jimsh0.exe`. The parser retains the harness’s broad alphanumeric-prefix-and-underscore naming policy (including custom extension symbols) and additionally accepts `sqlite3[0-9A-Za-z]+Init` (case-sensitive), removes an optional leading underscore and numeric `@N` suffix, and sorts and deduplicates the normalized names case-sensitively. It writes a complete definition with an `EXPORTS` header to `sqlite3.def.tmp`. Then the harness replaces `sqlite3.def`.
+2. **Replace `sqlite3.def`.** `:SQLITE_EXPORTS` captures `dumpbin /linkermember:2 libsqlite3.lib` output in `exports.txt` and passes it to [generate_exports.tcl](tool/generate_exports.tcl) using the existing `jimsh0.exe`. The parser accepts names matching `[A-Za-z0-9]+_[A-Za-z0-9_]*` or `sqlite3[0-9A-Za-z]+Init`, including custom extension symbols. It strips an optional leading underscore and numeric `@N` suffix, then sorts and deduplicates the names. Matching and sorting are case-sensitive. The harness writes the list with an `EXPORTS` header to `sqlite3.def.tmp` and moves that file over `sqlite3.def`.
 3. **Run the requested build.** The final NMake invocation uses the same prepared sources. Here, `%*` is the target or options passed to the main batch file. With no arguments, NMake uses its default target.
 
    ```cmd
@@ -853,7 +853,3 @@ python -m pytest tests
 | Native export smoke test | `python -m pytest -q -rs tests/test_exports.py -k native` compiles a small C fixture, runs the actual batch export stage, checks stale-file and failure handling, builds a fixture DLL and import library, inspects that DLL with `dumpbin /exports`, and runs a client. Run separately in initialized x86 and x64 MSVC prompts. The fixture is not a full SQLite build. The test skips when the required tools are unavailable. |
 | Per-connection SQL registration | Run the [post-build checks](#post-build-registration-checks) in the packaged shell or through the target Python interpreter. |
 | DLL interface for a target architecture | Compile a client that calls `sqlite3_open()` with `out\include\sqlite3.h`, link against `out\lib\import\sqlite3.lib`, and run it with the matching `out\bin\sqlite3.dll` and runtime dependencies. |
-
-### Maintainer notes
-
-[SQLiteExtensionTemplate](https://github.com/pchemguy/SQLiteExtensionTemplate/blob/main/README.md) provides more extension examples. The original design discussions ([first](https://chatgpt.com/c/6a9e37b0-95bc-83eb-9a9d-5cc7db64b388), [second](https://chatgpt.com/c/6a786079-f408-83eb-87b1-e0d35b2804a5)) require access to the original conversations.
