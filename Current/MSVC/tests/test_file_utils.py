@@ -109,6 +109,7 @@ with_staged_file output ch {
 
 
 def test_dispatcher_rollback(tmp_path, run):
+    """Keep the old dispatcher on failure and identify the generator on retry."""
     module = tmp_path / "plugin.c"
     module.write_text("int sqlite3PluginInit(sqlite3 *db){return 0;}\n")
     dispatcher = tmp_path / "misc_ext_init.c"
@@ -132,7 +133,11 @@ source $patcher
     assert dispatcher.read_bytes() == b"/* previous dispatcher */\n"
     assert not list(tmp_path.glob("*.tmp*"))
     run("patch_sqlite_misc_autoext.tcl", module)
-    assert "rc = sqlite3PluginInit(db);" in dispatcher.read_text()
+    generated = dispatcher.read_text()
+    header = generated.split("*/", 1)[0]
+    assert "patch_sqlite_misc_autoext.tcl" in header
+    assert "sqlite3ExtraAutoExtInit" in header
+    assert "rc = sqlite3PluginInit(db);" in generated
 
 
 def test_replace_preserves_unrelated_temp(tmp_path, run):

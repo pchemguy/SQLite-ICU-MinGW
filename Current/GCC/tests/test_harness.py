@@ -187,6 +187,7 @@ with_staged_file demo.c out {
 
 
 def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
+    """Generate a toolchain-neutral dispatcher for both argument formats."""
     tclsh = shutil.which("tclsh")
     if not tclsh:
         pytest.skip("requires tclsh")
@@ -195,6 +196,10 @@ def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     subprocess.run([tclsh, BASE / "tool/patch_sqlite_misc_autoext.tcl", "two words.c", "one.c other.c"],
                    cwd=tmp_path, check=True)
     dispatcher = (tmp_path / "misc_ext_init.c").read_text()
+    header = dispatcher.split("*/", 1)[0]
+    assert "patch_sqlite_misc_autoext.tcl" in header
+    assert "sqlite3ExtraAutoExtInit" in header
+    assert "nmake" not in header.lower()
     for module in ("Demo", "One", "Other"):
         assert f"rc = sqlite3{module}Init(db);" in dispatcher
 
