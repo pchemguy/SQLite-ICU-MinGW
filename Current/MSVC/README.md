@@ -42,7 +42,7 @@ Run each launcher from its own build base.
 Each launcher sets the group switches shown above. The full preset also sets every bundled project extension switch to `1`, overriding any inherited `0`. Use `sqlite_msbuild.bat` directly for a custom combination or an NMake target. The launchers do not forward arguments.
 
 > [!WARNING]
-> The full launcher also sets `SQLITE_ENABLE_ENVIRON=1`, overriding an inherited `0`. This exposes process variables, which may contain credentials, to stored SQL even with `trusted_schema=OFF`. It also enables SQLite binary path reporting. To omit both, set `SQLITE_ENABLE_ENVIRON=0` and call `sqlite_msbuild.bat` directly.
+> The full launcher also sets `SQLITE_ENABLE_ENVIRON=1`, overriding an inherited `0`. This exposes process variables (which may contain credentials) to stored SQL even with `trusted_schema=OFF`. It also enables SQLite binary path reporting. To omit both, set `SQLITE_ENABLE_ENVIRON=0` and call `sqlite_msbuild.bat` directly.
 
 The launchers set these variables in the calling CMD session. After running the bare launcher, for example, changing to a different build base does not turn the four group switches back on. Run a launcher in a child process (e.g., `cmd /c sqlite_msbuild_bare.bat`) to keep the current prompt unchanged, or explicitly set the switches before the next build.
 
