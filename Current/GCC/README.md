@@ -569,6 +569,8 @@ The remaining checks cover parity with MSVC, source aliases, interrupted writes,
 
 Run the helpers and native presets in your existing interpreter without creating a child Python environment. Use `--build-root ./out-tests` to retain the cache and last build between runs. Choose a **dedicated** root separate from your working `out`. The tests publish several presets and leave the last hook selection in place.
 
+If the checkout path contains spaces, replace `./out-tests` with a dedicated absolute path without spaces, such as `/work/sqlite/out-tests`.
+
 ```bash
 python3 -m pytest -v -rs tests/test_harness.py tests/test_presets.py --build-root ./out-tests
 ```
@@ -579,6 +581,8 @@ python3 -m pytest -v -rs tests/test_harness.py tests/test_presets.py --build-roo
 #### Full suite including the Conda wrapper
 
 > [!WARNING]
+> The [native build prerequisites and package installation warning](#helper-and-native-preset-tests) also apply.
+>
 > The [Conda wrapper tests](./tests/test_conda_wrapper.py) create temporary Python environments with `"$TEST_PYTHON" -m venv --without-pip "$prefix"`. They simulate the Conda bootstrap and compilation without downloading Conda. Use the [helper and native preset command](#helper-and-native-preset-tests) to skip this fixture.
 
 The full suite also checks output ownership, library replacement, loaded paths, and rollback with the fixture interpreter. Without `--build-root`, pytest uses a temporary directory for native builds.

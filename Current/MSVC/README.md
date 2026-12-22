@@ -123,7 +123,7 @@ Use `sqlite_msbuild.bat [NMAKE_TARGET_OR_OPTION ...]`. Ordinary arguments go to 
 | `sqlite_msbuild.bat clean` | Forwards `clean` to NMake. It does not reset `out\`. Later steps can fail if the clean target removes their inputs. |
 | `sqlite_msbuild.bat env` | Runs a diagnostic after preflight and option setup, before downloads or extraction. `tcl-env` and `tcl-test` follow the same path. |
 
-After preflight and option setup, `:MAKE_DEBUG` recognizes `env`, `tcl-env`, or `tcl-test` only as the **first** argument. It invokes NMake before the download stage, so `out\sqlite\Makefile.msc` must already exist for the diagnostic to run successfully. The driver then returns `100` regardless of NMake’s status. Check NMake’s output for the result. A preflight failure stops the driver before it reaches `:MAKE_DEBUG`.
+`:MAKE_DEBUG` checks only the **first** argument. NMake needs an existing `out\sqlite\Makefile.msc` to run the diagnostic successfully. The driver then returns `100` regardless of NMake’s status. Check NMake’s output for the result. A preflight failure stops the driver before it reaches `:MAKE_DEBUG`.
 
 ## Artifacts and verification
 
@@ -289,7 +289,7 @@ On Windows, Conda Python’s standard-library `sqlite3` module normally loads `%
 
 The harness packages the DLL in `out\bin`. Install it into the target Conda environment manually. For the default build, open an MSVC developer prompt for the target architecture and activate the Conda environment that supplied ICU.
 
-From the build base, run `dumpbin /dependents out\bin\sqlite3.dll`. A Conda update can change the ICU version without refreshing the [staged copy](#conda-icu-staging). Check that `%CONDA_PREFIX%\Library\bin` still contains the named ICU DLLs and their matching data DLL. If the versions match, copy only `sqlite3.dll`. ZLIB is linked statically.
+From the build base, run `dumpbin /dependents out\bin\sqlite3.dll`. A Conda update can change the ICU version without refreshing the [staged copy](#conda-icu-staging). Check that `%CONDA_PREFIX%\Library\bin` still contains the named ICU DLLs and their matching data DLL. If the versions match, `sqlite3.dll` is the only file required from `out\bin`. ZLIB is linked statically.
 
 1. From the harness directory, run `python tool\sqlite3_dll_path.py` to see which DLL Python’s `sqlite3` module loads. Continue only if it reports `%CONDA_PREFIX%\Library\bin\sqlite3.dll`.
 2. Close processes using that DLL. Rename the original to an unused backup name before copying the build, so the copy cannot overwrite a file hard-linked to Conda’s package cache.
