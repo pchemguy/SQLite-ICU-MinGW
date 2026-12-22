@@ -713,8 +713,12 @@ echo %INFO% ========== Copy MISC_EXT ===========
 echo:
 echo %INFO% ========== Patch MISC_EXT ===========
 echo:
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
+cd /d "%TSRC%" || exit /b !ERRORLEVEL!
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT%
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% Patch MISC_EXT failed. "%TCLSH_CMD%" exited with code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
 
 echo:
 echo %INFO% ========== Bundle MISC_EXT ===========

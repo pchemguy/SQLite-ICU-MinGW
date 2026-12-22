@@ -328,6 +328,21 @@ names=(demo.c)
         assert dispatcher.read_text() == "keep\n" and alias.samefile(dispatcher)
 
 
+def test_dispatcher_on_a_small_stack(tmp_path):
+    """Exercise the shared Windows scanner with the 1 MiB stack used by MSVC."""
+    tcl = shutil.which("jimsh") or shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires jimsh or tclsh")
+    src = tmp_path / "series.c"
+    prefix = "/*\n" + ("** A long source header with a 'quote' and a slash /.\n" * 512) + "*/\n"
+    src.write_text(prefix + "int sqlite3SeriesInit(sqlite3 *db){return 0;}\n")
+    result = shell('cd "$1"; shift; ulimit -c 0; ulimit -s 1024; exec "$@"',
+                   tmp_path, tcl, BASE / "tool/patch_sqlite_misc_autoext.tcl", src.name)
+    assert result.returncode == 0, result
+    assert src.read_text().startswith(prefix)
+    assert "sqlite3SeriesInit(db)" in (tmp_path / "misc_ext_init.c").read_text()
+
+
 def test_dispatcher_definition_and_retry(tmp_path):
     tcl = shutil.which("tclsh") or shutil.which("jimsh")
     if not tcl:

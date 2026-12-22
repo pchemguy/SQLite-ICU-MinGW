@@ -87,6 +87,30 @@ static void helper(char **pzErrMsg){ (void)pzErrMsg; }
     assert src.read_text() == result
 
 
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_long_comments_and_literals(tmp_path, patch, eol):
+    """Long tokens must not exhaust the bootstrap Jim stack or expose false definitions."""
+    padding = "x" * 65536
+    fake = "int sqlite3GhostInit(sqlite3 *db){return 0;}"
+    prefix = (
+        f"/* {padding} {fake} **//**/\n"
+        f"// {padding} \\\n{fake}\n"
+        f"#define EXAMPLE \\\n{fake}\n"
+        + r"""static const char quote = '\'';""" + "\n"
+        + r'static const char *msg = "a\"' + padding + fake + r'\\";' + "\n"
+    )
+    src = tmp_path / "long.c"
+    src.write_bytes((prefix + loadable("demo")).replace("\n", eol).encode("ascii"))
+    patch(src.name)
+    result = src.read_text()
+    assert result.startswith(prefix)
+    assert "int sqlite3DemoInit(sqlite3 *db)" in result
+    dispatcher = (tmp_path / "misc_ext_init.c").read_text()
+    assert "sqlite3DemoInit(db)" in dispatcher and "Ghost" not in dispatcher
+    patch(src.name)
+    assert src.read_text() == result
+
+
 def test_windows_export_only_on_loadable_branch(tmp_path, patch):
     src = tmp_path / "win.c"
     decoration = "#ifdef _WIN32\n__declspec(dllexport)\n#endif\n/* export */\n"
@@ -102,6 +126,8 @@ def test_windows_export_only_on_loadable_branch(tmp_path, patch):
     ("int sqlite3DemoInit(sqlite3 *db);", "no supported"),
     ("int sqlite3DemoInit(int db){ return db; }", "core signature"),
     ("int sqlite3DemoInit(sqlite3 *db){", "unterminated"),
+    (loadable("a") + "/* open", "unterminated block comment"),
+    (loadable("a") + 'const char *msg = "open', "unterminated quoted literal"),
     ("static int sqlite3DemoInit(sqlite3 *db){ return 0; }", "unsupported declaration"),
     (loadable("a") + loadable("b"), "ambiguous"),
     (loadable("a") + "int sqlite3BInit(sqlite3 *db){return 0;}", "mismatched"),

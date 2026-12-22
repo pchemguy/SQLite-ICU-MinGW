@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 
@@ -33,6 +34,22 @@ def stage(tmp_path):
         return subprocess.run([os.environ["COMSPEC"], "/d", "/c", driver.name, label],
                               cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20)
     return run
+
+
+@pytest.mark.parametrize("status", [37, -1073741571], ids=["ordinary", "stack-overflow"])
+def test_stock_patch_reports_silent_exit(stage, tmp_path, status):
+    """Use a silent process stub for Jim and preserve the signed Windows exit code."""
+    sqlite = tmp_path / "sqlite"
+    (sqlite / "ext/misc").mkdir(parents=True)
+    tools = sqlite / "tool"
+    tools.mkdir()
+    (tools / "cp.tcl").touch()
+    (tools / "patch_sqlite_misc_autoext.tcl").write_text(f"raise SystemExit({status})\n")
+    result = stage("EXTRA_SRC_STOCK", TCLSH_CMD=sys.executable, TOOLDIR=str(tools),
+                   TSRC=str(tmp_path), ERROR="[ERROR]")
+    assert result.returncode & 0xffffffff == status & 0xffffffff
+    assert "Patch MISC_EXT failed" in result.stderr and str(status) in result.stderr
+    assert "Bundle MISC_EXT" not in result.stdout
 
 
 def test_extract_relative_paths_without_changing_cwd(tmp_path):

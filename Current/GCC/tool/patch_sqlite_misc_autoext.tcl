@@ -56,20 +56,51 @@ proc camel_to_upper_snake {camel} {
     return [string toupper [regsub -all {([a-z])([A-Z])} $camel {\1_\2}]]
 }
 
+# Return the first offset after a comment or quoted literal. Bootstrap Jim
+# recurses for each repetition of a compound regexp. Search for delimiters
+# iteratively so long comments in stock sources fit the Windows process stack.
+proc c_token_end {text opener pos} {
+    if {$opener eq "/*"} {
+        set close [string first "*/" $text $pos]
+        if {$close < 0} { error "unterminated block comment" }
+        return [expr {$close + 2}]
+    }
+    if {$opener eq "//"} {
+        while {[set nl [string first "\n" $text $pos]] >= 0} {
+            set prev [expr {$nl - 1}]
+            if {[string index $text $prev] eq "\r"} { incr prev -1 }
+            if {[string index $text $prev] ne "\\"} { return $nl }
+            set pos [expr {$nl + 1}]
+        }
+        return [string length $text]
+    }
+
+    # Consume an escape pair together so an escaped quote cannot end a literal.
+    while {[regexp -indices -start $pos {\\.|["']} $text span]} {
+        lassign $span first last
+        set pos [expr {$last + 1}]
+        if {[string index $text $first] eq $opener} { return $pos }
+    }
+    error "unterminated quoted literal"
+}
+
 # Mask comments and quoted tokens without changing offsets or line boundaries.
 # Keep the one quoted header name used by the include check. The masked copy
 # is for matching only. No replacement is applied to the original C body.
 proc mask_c {text} {
-    set pattern {/\*(?:[^*]|\*+[^*/])*\*+/|//(?:\\\n|[^\n])*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'}
     set from 0
     set masked ""
-    foreach span [regexp -all -inline -indices -- $pattern $text] {
+    while {[regexp -indices -start $from {/\*|//|["']} $text span]} {
         lassign $span first last
-        set token [string range $text $first $last]
-        if {$token eq {"sqlite3ext.h"}} { continue }
         append masked [string range $text $from $first-1]
-        append masked [regsub -all {[^\n]} $token " "]
-        set from [expr {$last + 1}]
+        set opener [string range $text $first $last]
+        set from [c_token_end $text $opener [expr {$last + 1}]]
+        set token [string range $text $first $from-1]
+        if {$token eq {"sqlite3ext.h"}} {
+            append masked $token
+        } else {
+            append masked [regsub -all {[^\r\n]} $token " "]
+        }
     }
     append masked [string range $text $from end]
     return $masked
@@ -82,7 +113,7 @@ proc definition_view {masked} {
     set continued 0
     foreach line [split $masked "\n"] {
         if {$continued || [regexp {^[ \t]*#} $line]} {
-            set continued [expr {[string index $line end] eq "\\"}]
+            set continued [expr {[string index [string trimright $line "\r"] end] eq "\\"}]
             append result [string repeat " " [string length $line]]
         } else {
             append result $line
@@ -177,7 +208,7 @@ proc inspect_module {text} {
 # application code. Only SQLite's setup macro and an unused cast are safe.
 proc check_loader {masked code first body api} {
     set prefix [string range $masked 0 $first-1]
-    if {![regexp {(^|\n)[ \t]*#[ \t]*include[ \t]*("sqlite3ext\.h"|<sqlite3ext\.h>)[ \t]*(\n|$)} $prefix]
+    if {![regexp {(^|\n)[ \t]*#[ \t]*include[ \t]*("sqlite3ext\.h"|<sqlite3ext\.h>)[ \t]*(\r?\n|$)} $prefix]
         || ![regexp {(^|[^a-zA-Z0-9_])SQLITE_EXTENSION_INIT1([^a-zA-Z0-9_]|$)} [string range $code 0 $first-1]]} {
         error "expected sqlite3ext.h and SQLITE_EXTENSION_INIT1 before the loader"
     }
