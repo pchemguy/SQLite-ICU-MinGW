@@ -11,7 +11,7 @@
 **Use a build base whose full path contains no spaces, even for the bare preset.** SQLite’s NMake file (`Makefile.msc`) does not handle paths with spaces reliably. Its [`.target_source` rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1957-L1965) uses `$(TOP)` without quotes. Quoting paths in the batch harness does not change those recipes. Also avoid `!` in paths that pass through CMD’s delayed expansion.
 
 1. Use Windows CMD with the MSVC C/C++ tools and Windows SDK installed (available with [Visual Studio or Build Tools](https://visualstudio.microsoft.com/downloads/)). An x64 toolchain can be discovered automatically. For x86, start from an initialized x86 Native Tools Command Prompt.
-2. For the default build, activate a matching Conda environment with ICU. On first use the driver checks that `%CONDA_PREFIX%\python.exe` and `%CONDA_PREFIX%\Library\bin\icuinfo.exe` exist. It runs neither executable. See [ICU staging](#conda-icu-staging) for the required headers, libraries and versioned DLLs.
+2. For the default build, activate a matching Conda environment with ICU. On first use, the driver checks that `%CONDA_PREFIX%\python.exe` and `%CONDA_PREFIX%\Library\bin\icuinfo.exe` exist. It runs neither executable. See [ICU staging](#conda-icu-staging) for the required headers, libraries and versioned DLLs.
 3. For a build without ICU or Conda, choose the [bare preset](#presets). For a custom selection disable ICU and either ICUex or the whole project hook group.
 
 > [!WARNING]
