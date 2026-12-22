@@ -792,11 +792,7 @@ set "SECTION=SQLITE_BUILD"
 
 cd /d "%BUILDDIR%" || exit /b !ERRORLEVEL!
 
-nmake /nologo ^
-    "EXTRA_SRC=%EXTRA_SRC%" ^
-    "TOP=%SQLITEDIR%" ^
-    /f "%SQLITE_MAKEFILE%" ^
-    %STATIC_RULES% sqlite3.def
+nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% sqlite3.def
 
 if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Error creating sqlite3.def
