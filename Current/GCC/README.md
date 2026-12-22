@@ -1,6 +1,14 @@
 # Building SQLite with GCC on Linux
 
-[sqlite_build.sh](./sqlite_build.sh) uses Bash, GCC, and SQLite’s build system to publish a Linux CLI, shared and static libraries, headers, and a relocatable pkg-config file.
+This project provides a customizable SQLite build harness for Linux. [sqlite_build.sh](./sqlite_build.sh) uses Bash, GCC, GNU Make, and SQLite’s unmodified build system to produce a distribution comprising the command-line shell, shared and static libraries, public headers, and a relocatable pkg-config file.
+
+**Feature highlights**
+
+- **[Extended SQLite configuration](#presets-and-extensions).** The default build includes FTS5 full-text search, STAT4 query planner statistics, session support, resumable bulk updates, and ICU-based Unicode processing. Presets and individual switches control the optional components.
+- **[Stock extension integration](#source-preparation-and-registration).** Selected extensions from SQLite’s `ext/misc` directory, including CSV, decimal arithmetic, regular expressions, and `generate_series`, are incorporated directly into the SQLite amalgamation (`sqlite3.c`).
+- **[Custom extension integration](#project-extension-hooks).** A modular hook architecture applies the same source preparation and registration machinery to custom extensions, including ICUex, InfoSchema, PBLOB, and RegexpMatches.
+- **[Automatic extension initialization](#source-preparation-and-registration).** The harness adapts loadable extension entry points where necessary and generates a common dispatcher that initializes the selected extensions on every new database connection. Applications require no separate extension shared objects or explicit loading calls.
+- **[Built-in vector search](#static-vec1-integration).** SQLite’s Vec1 extension is compiled separately and linked statically into the SQLite targets. On x86 and x86-64, the default build includes both scalar and AVX2 implementations, with runtime selection based on processor capabilities. Other targets default to scalar compilation.
 
 [Build](#quick-start) · [Select extensions](#presets-and-extensions) · [Verify and deploy](#artifacts-and-verification) · [Recover a build](#recovery-and-reproducibility) · [Trace the build](#build-internals) · [Add a hook or run tests](#extending-and-testing-the-harness)
 

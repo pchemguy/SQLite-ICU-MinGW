@@ -1,6 +1,14 @@
 # Building SQLite with MSVC on Windows
 
-[sqlite_msbuild.bat](sqlite_msbuild.bat) uses MSVC and SQLite’s `Makefile.msc` to build an x86 or x64 Windows shell, DLL, and libraries with your selected extensions.
+This project provides a customizable SQLite build harness for Windows. [sqlite_msbuild.bat](sqlite_msbuild.bat) uses MSVC and NMake with SQLite’s unmodified `Makefile.msc` to produce an x86 or x64 distribution comprising the command-line shell, DLL, static and import libraries, and public headers.
+
+**Feature highlights**
+
+- **[Extended SQLite configuration](#presets-and-extensions).** The default build includes FTS5 full-text search, STAT4 query planner statistics, session support, resumable bulk updates, and ICU-based Unicode processing. Presets and individual switches control the optional components.
+- **[Stock extension integration](#stock-sqlite-extensions).** Selected extensions from SQLite’s `ext/misc` directory, including CSV, decimal arithmetic, regular expressions, and `generate_series`, are incorporated directly into the SQLite amalgamation (`sqlite3.c`).
+- **[Custom extension integration](#project-extension-hooks).** A modular hook architecture applies the same source preparation and registration machinery to custom extensions, including ICUex, InfoSchema, PBLOB, and RegexpMatches.
+- **[Automatic extension initialization](#how-extensions-enter-the-amalgamation).** The harness adapts loadable extension entry points where necessary and generates a common dispatcher that initializes the selected extensions on every new database connection. Applications require no separate extension DLLs or explicit loading calls.
+- **[Built-in vector search](#static-vec1-integration).** SQLite’s Vec1 extension is compiled separately and linked statically into the SQLite targets. The default build includes both scalar and AVX2 implementations, with runtime selection based on CPU and operating system capabilities. Separate compilation confines AVX2-specific compiler settings to the optimized implementation.
 
 [Build](#quick-start) · [Select extensions](#presets-and-extensions) · [Verify and deploy](#artifacts-and-verification) · [Recover a build](#recovery-and-reproducibility) · [Trace the build](#build-internals) · [Add a hook or run tests](#extending-and-testing-the-harness)
 
