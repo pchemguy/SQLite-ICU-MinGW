@@ -226,8 +226,52 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
         verify_cached_rebuild(build_root, tmp_path, env)
 
 
-def test_drop_in_hook(build_root, tmp_path):
-    """Convert a loadable hook, preserve its same-line registration and check removal."""
+def check_loader_error(prefix, tmp_path, cli):
+    """The loadable path forwards the diagnostic. The core path releases it."""
+    source = tmp_path / "diagnostic.c"
+    source.write_text(r'''
+#include <sqlite3ext.h> /* Use the public extension API. */
+SQLITE_EXTENSION_INIT1
+int sqlite3_diagnostic_init( /* entry point */
+    sqlite3 *conn, char **errOut, const sqlite3_api_routines *api
+){
+    SQLITE_EXTENSION_INIT2(api);
+    *errOut = sqlite3_mprintf("custom diagnostic");
+    return SQLITE_ERROR;
+}
+''')
+    tcl = shutil.which("tclsh") or prefix / "build/jimsh"
+    patcher = HARNESS.parent / "tool/patch_sqlite_misc_autoext.tcl"
+    subprocess.run([tcl, patcher, source.name], cwd=tmp_path, check=True)
+    compiler = [os.environ.get("CC", "gcc"), "-I", prefix / "include"]
+    module = tmp_path / "diagnostic.so"
+    subprocess.run([*compiler, "-shared", "-fPIC", source, "-o", module], check=True)
+    result = subprocess.run([*cli, f'.load "{module}" sqlite3_diagnostic_init'],
+                            text=True, capture_output=True)
+    assert result.returncode != 0 and "custom diagnostic" in result.stderr, result
+
+    main = tmp_path / "error_check.c"
+    main.write_text(r'''
+#include "sqlite3.h"
+int sqlite3DiagnosticInit(sqlite3 *);
+int main(void){
+    sqlite3 *db = 0;
+    if (sqlite3_open(":memory:", &db) != SQLITE_OK) return 1;
+    sqlite3_int64 before = sqlite3_memory_used();
+    int rc = sqlite3DiagnosticInit(db);
+    int leaked = sqlite3_memory_used() != before;
+    sqlite3_close(db);
+    return rc != SQLITE_ERROR || leaked;
+}
+''')
+    client = tmp_path / "error-check"
+    subprocess.run([*compiler, "-DSQLITE_CORE", source, main, prefix / "lib/libsqlite3.so",
+                    f"-Wl,-rpath,{prefix / 'lib'}", "-o", client], check=True)
+    subprocess.run([client], check=True)
+
+
+def test_drop_in_hook(build_root, tmp_path, pytestconfig):
+    """Check both statement layouts through the CLI and both library clients."""
     harness = tmp_path / "harness with spaces"
     harness.mkdir()
     driver = harness / HARNESS.name
@@ -241,7 +285,10 @@ static void dropinProbe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
 }
 int sqlite3_dropin_init(sqlite3 *db, char **pzErrMsg, const sqlite3_api_routines *pApi){
     int rc = SQLITE_OK;
-    SQLITE_EXTENSION_INIT2(pApi);
+    if (db) SQLITE_EXTENSION_INIT2(pApi);
+    if (!db) (void)pzErrMsg;
+    rc = sqlite3_create_function(db, "conditional_probe", 0, SQLITE_UTF8, 0, dropinProbe, 0, 0);
+    if (rc != SQLITE_OK) return rc;
     (void)pzErrMsg; rc = sqlite3_create_function(db, "dropin_probe", 0, SQLITE_UTF8, 0, dropinProbe, 0, 0);
     return rc;
 }
@@ -255,7 +302,10 @@ int sqlite3_dropin_init(sqlite3 *db, char **pzErrMsg, const sqlite3_api_routines
     present = "SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name='dropin_probe')"
 
     subprocess.run([driver, "--preset", "full"], env=env, check=True)
-    assert sql(cli, "SELECT dropin_probe()") == "42"
+    commands = clients(build_root, tmp_path, check_deployment=pytestconfig.getoption("--check-deployment"))
+    for command in [cli, *commands]:
+        assert sql(command, "SELECT dropin_probe(),conditional_probe()") == "42|42"
+    check_loader_error(build_root, tmp_path, cli)
     subprocess.run([driver, "--preset", "full"], env=dict(env, USE_EXTRAS="0"), check=True)
     assert sql(cli, present) == "0"
     hook.unlink()

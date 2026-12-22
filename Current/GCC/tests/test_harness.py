@@ -279,6 +279,101 @@ def test_invalid_configuration_precedes_download(tmp_path, arguments, settings, 
     assert not (root / "cache").exists()
 
 
+@pytest.mark.parametrize(("hook", "reason"), [
+    ('add_source "$base/misc_ext_init.c" DEMO', "reserved"),
+    ('separate_names+=(misc_ext_init.c)', "reserved"),
+    ('separate_names+=(./misc_ext_init.c)', "reserved"),
+    ('add_source "$base/a.c" A\nseparate_names+=(a.c)', "Duplicate staged basename"),
+])
+def test_dispatcher_names_checked_before_staging(tmp_path, hook, reason):
+    """A colliding hook must not overwrite a source or remove a previous dispatcher."""
+    driver = tmp_path / "sqlite_build.sh"
+    shutil.copy2(BASE / driver.name, driver)
+    shutil.copytree(BASE / "tool", tmp_path / "tool")
+    (tmp_path / "sqlite_ext_demo.sh").write_text(hook + "\n")
+    root = tmp_path / "out"
+    staged = root / "build/tsrc/misc_ext_init.c"
+    staged.parent.mkdir(parents=True)
+    (root / ".sqlite-gcc-root").touch()
+    staged.write_text("keep\n")
+    result = subprocess.run([driver, "--preset", "bare"], capture_output=True, text=True,
+                            env=dict(os.environ, OUT_DIR=str(root), USE_EXTRAS="1"))
+    assert result.returncode and reason in result.stderr, result
+    assert staged.read_text() == "keep\n" and not (root / "cache").exists()
+
+
+@pytest.mark.parametrize("link", ["hardlink", "symlink"])
+def test_staging_preserves_aliased_dispatcher(tmp_path, link):
+    """Catch aliases before copying and after a hook supplies its own file."""
+    staged = tmp_path / "tsrc"
+    staged.mkdir()
+    dispatcher = staged / "misc_ext_init.c"
+    dispatcher.write_text("keep\n")
+    original = tmp_path / "demo.c"
+    original.write_text("new\n")
+    alias = staged / original.name
+    if link == "hardlink":
+        os.link(dispatcher, alias)
+    else:
+        alias.symlink_to(dispatcher.name)
+    for step in ("copy_extension_sources", "generate_extension_dispatcher"):
+        result = shell(r'''
+source "$1" --help
+tsrc=$2
+sources=("$3")
+names=(demo.c)
+"$4"
+''', BASE / "sqlite_build.sh", staged, original, step)
+        assert result.returncode and "regular staged copy" in result.stderr, result
+        assert dispatcher.read_text() == "keep\n" and alias.samefile(dispatcher)
+
+
+def test_dispatcher_definition_and_retry(tmp_path):
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    cmd = [tcl, BASE / "tool/patch_sqlite_misc_autoext.tcl"]
+    source = tmp_path / "demo.c"
+    original = r'''#include <sqlite3ext.h> /* public interface */
+SQLITE_EXTENSION_INIT1
+/* int sqlite3_ghost_init(void) {} */
+int sqlite3DemoInit(sqlite3 *db);
+int sqlite3_demo_init( /* loader */ sqlite3 *db, char **msg, const sqlite3_api_routines *api){
+    if (db) SQLITE_EXTENSION_INIT2(api);
+    if (!db) (void)msg;
+    (void)msg; /* (void)pzErrMsg; */ return register_name("csv(void)pzErrMsg;demo");
+}
+'''
+    source.write_text(original)
+    subprocess.run([*cmd, source.name], cwd=tmp_path, check=True)
+    patched = source.read_text()
+    assert "sqlite3DemoInitBody(db, msg, api)" in patched
+    assert "sqlite3_free(zError);" in patched
+    assert patched.endswith(original[original.index("{\n    if"):])
+    dispatcher = tmp_path / "misc_ext_init.c"
+    assert "sqlite3DemoInit(db)" in dispatcher.read_text()
+    before = dispatcher.read_bytes()
+    subprocess.run([*cmd, source], cwd=tmp_path, check=True)
+    assert source.read_text() == patched and dispatcher.read_bytes() == before
+
+    alias = tmp_path / "alias.c"
+    alias.symlink_to(source.name)
+    hardlink = tmp_path / "reserved.c"
+    os.link(dispatcher, hardlink)
+    for args in [[], [alias], [source, alias], [alias, source], [dispatcher], [hardlink]]:
+        result = subprocess.run([*cmd, *args], cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode and result.stderr
+        assert dispatcher.read_bytes() == before and source.read_text() == patched
+        assert alias.is_symlink()
+    source.unlink()
+    for content in [None, "int sqlite3DemoInit(sqlite3 *db);", original.replace("char **", "char *")]:
+        if content is not None:
+            source.write_text(content)
+        result = subprocess.run([*cmd, source], cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode and source.name in result.stderr
+        assert dispatcher.read_bytes() == before
+
+
 def test_clean_preserves_unmanaged_directory(tmp_path):
     valuable = tmp_path / "build"
     valuable.mkdir()

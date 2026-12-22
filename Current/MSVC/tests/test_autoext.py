@@ -45,17 +45,124 @@ int sqlite3_{stem}_init(sqlite3 *db, char **pzErrMsg, const sqlite3_api_routines
 
 @pytest.mark.parametrize("separator", [" ", "\n  "], ids=["inline", "separate"])
 def test_preserve_registration(tmp_path, patch, separator):
-    """The registration and its comment survive on either line."""
+    """Both wrappers share the entire original body, including casts and comments."""
     src = tmp_path / "rot13.c"
-    src.write_text(loadable("rot", separator))
+    original = loadable("rot", separator)
+    src.write_text(original)
     patch(src.name)
-    core, wrapper = src.read_text().split("int sqlite3_rot_init(")
-    assert "int sqlite3RotInit(sqlite3 *db)" in core
-    assert "/* keep */ rc = register_module(db);" in core
-    assert "(void)pzErrMsg" not in core and "SQLITE_EXTENSION_INIT2" not in core
-    assert "return rc;" in core and "return sqlite3RotInit(db);" in wrapper
-    assert "SQLITE_EXTENSION_INIT2(pApi);" in wrapper
+    result = src.read_text()
+    assert result.count("int sqlite3_rot_init(") == 1
+    assert result.count("int sqlite3RotInit(sqlite3 *db)") == 1
+    assert "sqlite3RotInitBody(db, &zError, 0)" in result
+    assert "sqlite3_free(zError);" in result
+    assert "return sqlite3RotInitBody(db, pzErrMsg, pApi);" in result
+    assert result.endswith(original[original.index("{"):])
     assert "SQLITE_ENABLE_ROT\n" in (tmp_path / "misc_ext_init.c").read_text()
+
+
+def test_match_definitions_only(tmp_path, patch):
+    """Ignore prototypes, directives, comments and literals. Preserve the original tokens."""
+    src = tmp_path / "demo.c"
+    preamble = r'''/* int sqlite3_ghost_init(void) { } */
+// int sqlite3GhostInit(sqlite3 *db) { }
+#define EXAMPLE int sqlite3OtherInit(sqlite3 *db) { }
+static const char *example = "int sqlite3_bad_init(void) { \" }";
+int sqlite3DemoInit(sqlite3 *db);
+int sqlite3_forward_init(sqlite3 *, char **, const sqlite3_api_routines *);
+static void helper(char **pzErrMsg){ (void)pzErrMsg; }
+'''
+    original = preamble + loadable("demo").replace(
+        '#include "sqlite3ext.h"', '#include <sqlite3ext.h> /* public API */'
+    ).replace("demo_init(", "demo_init( /* loader */ ").replace(
+        "/* keep */", '/* keep (void)pzErrMsg; */ const char *s = "csv(void)pzErrMsg;demo";'
+    ).replace("pzErrMsg", "errOut", 2).replace("pApi", "api")
+    src.write_text(original)
+    patch(src.name)
+    result = src.read_text()
+    assert result.startswith(preamble)
+    assert "return sqlite3DemoInitBody(db, errOut, api);" in result
+    assert result.endswith(original[original.index("{\n  int rc"):])
+    assert "sqlite3DemoInit(db)" in (tmp_path / "misc_ext_init.c").read_text()
+    patch(src.name)
+    assert src.read_text() == result
+
+
+def test_windows_export_only_on_loadable_branch(tmp_path, patch):
+    src = tmp_path / "win.c"
+    decoration = "#ifdef _WIN32\n__declspec(dllexport)\n#endif\n/* export */\n"
+    src.write_text(loadable("win").replace("int sqlite3_win_init", decoration + "int sqlite3_win_init"))
+    patch(src.name)
+    result = src.read_text()
+    assert result.count(decoration) == 1
+    assert result.index("int sqlite3WinInit(") < result.index("#else") < result.index(decoration)
+    assert result.index(decoration) < result.index("int sqlite3_win_init(")
+
+
+@pytest.mark.parametrize(("source", "reason"), [
+    ("int sqlite3DemoInit(sqlite3 *db);", "no supported"),
+    ("int sqlite3DemoInit(int db){ return db; }", "core signature"),
+    ("int sqlite3DemoInit(sqlite3 *db){", "unterminated"),
+    ("static int sqlite3DemoInit(sqlite3 *db){ return 0; }", "unsupported declaration"),
+    (loadable("a") + loadable("b"), "ambiguous"),
+    (loadable("a") + "int sqlite3BInit(sqlite3 *db){return 0;}", "mismatched"),
+    (loadable("a").replace("char **", "char *"), "loader signature"),
+    (loadable("a").replace('sqlite3ext.h', 'other.h'), "sqlite3ext.h"),
+    (loadable("a").replace("SQLITE_EXTENSION_INIT1", ""), "INIT1"),
+    (loadable("a").replace("SQLITE_EXTENSION_INIT2(pApi);", ""), "INIT2"),
+    (loadable("a").replace("return rc;", "return pApi->libversion_number();"), "dedicated adapter"),
+    (loadable("a") + "\nint sqlite3AInitBody;", "reserved helper"),
+    (loadable("a").rstrip()[:-1], "unterminated"),
+])
+def test_invalid_definition_aborts_group(tmp_path, patch, source, reason):
+    (tmp_path / "good.c").write_text(loadable("good"))
+    (tmp_path / "bad.c").write_text(source)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    patch("good.c", "bad.c", errors=("bad.c", reason))
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("spelling", ["misc_ext_init.c", "./misc_ext_init.c", "absolute"])
+def test_reserved_output_path(tmp_path, patch, spelling):
+    output = tmp_path / "misc_ext_init.c"
+    output.write_text(loadable("csv"))
+    before = output.read_bytes()
+    patch(output if spelling == "absolute" else spelling, errors=("misc_ext_init.c", "reserved"))
+    assert output.read_bytes() == before
+
+
+def test_reject_final_link_before_installation(tmp_path, patch):
+    actual = tmp_path / "real.c"
+    alias = tmp_path / "alias.c"
+    actual.write_text(loadable("real"))
+    before = actual.read_bytes()
+    try:
+        alias.symlink_to(actual.name)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    for args in [(alias,), (alias,), (actual, alias), (alias, actual)]:
+        patch(*args, errors=("alias.c", "symbolic link"))
+        assert actual.read_bytes() == before and alias.is_symlink()
+        assert not (tmp_path / "misc_ext_init.c").exists()
+
+
+def test_failed_rescan_cannot_reuse_old_registration(tmp_path, patch):
+    (tmp_path / "other.c").write_text(loadable("other"))
+    patch("other.c")
+    src = tmp_path / "retry.c"
+    src.write_text(loadable("retry"))
+    patch(src.name)
+    dispatcher = tmp_path / "misc_ext_init.c"
+    saved = dispatcher.read_bytes()
+    assert b"sqlite3OtherInit(db)" in saved
+    patch(errors=("Usage:",))
+    src.unlink()
+    patch(src.name, errors=("retry.c",))
+    src.write_text("/* no initializer */\n")
+    patch(src.name, errors=("retry.c", "no supported"))
+    assert dispatcher.read_bytes() == saved
+    src.write_text(loadable("retry"))
+    patch(src.name)
+    assert dispatcher.read_bytes() == saved
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["one-group", "successive-hooks"])
@@ -109,7 +216,8 @@ def test_existing_declaration_without_source(tmp_path, patch):
     assert b"#ifdef SQLITE_ENABLE_JSON2_TEXT" in before
     assert b"rc = sqlite3OtherInit(db);" in before
     (tmp_path / "candidate.c").write_text(loadable("json2_text"))
-    patch("candidate.c", errors=("unknown source", "candidate.c", "sqlite3Json2TextInit"))
+    patch("candidate.c", errors=("unknown source", "candidate.c", "sqlite3Json2TextInit",
+                                 "Regenerate the dispatcher"))
     assert dispatcher.read_bytes() == before
 
 

@@ -125,7 +125,8 @@ proc file {op args} {
     if {$op eq "rename" && [lindex $args 0] eq "misc_ext_init.c.0.tmp"} {
         error "dispatcher install failed"
     }
-    return [native_file $op {*}$args]
+    # Preserve the caller's variable scope for file stat PATH ARRAY.
+    return [uplevel 1 [list native_file $op {*}$args]]
 }
 source $patcher
 """)

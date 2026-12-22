@@ -50,6 +50,7 @@ main() {
     load_build_helpers
     create_workspace
     collect_extensions
+    validate_extension_names
     ensure_dependencies
     prepare_sqlite_source
     fetch_registered_downloads
@@ -282,6 +283,21 @@ collect_extensions() {
     if (( USE_EXTRAS )); then load_project_hooks; fi
 }
 
+# All hooks share one tsrc. Reject collisions before copying a source or
+# clearing the previous dispatcher, including separately compiled inputs.
+validate_extension_names() {
+    local name previous
+    local -a seen=()
+    for name in "${names[@]}" "${separate_names[@]}"; do
+        [[ ${name##*/} != misc_ext_init.c ]] || die 'misc_ext_init.c is reserved for the dispatcher.'
+        [[ -n $name && $name != */* ]] || die "Expected a staged basename: $name"
+        for previous in "${seen[@]}"; do
+            [[ $previous != "$name" ]] || die "Duplicate staged basename: $name"
+        done
+        seen+=("$name")
+    done
+}
+
 # Register the 15 stock sources and their build macros in amalgamation order.
 register_stock_extensions() {
     local name macro
@@ -432,8 +448,18 @@ invalidate_extension_stamp() {
     rm -f -- "$extension_stamp"
 }
 
+# Check before cp can follow an old link, and again after hooks stage their files.
+check_staged_paths() {
+    local name
+    for name in "${names[@]}" "${separate_names[@]}"; do
+        [[ ! -L $tsrc/$name && ! $tsrc/$name -ef $tsrc/misc_ext_init.c ]] ||
+            die "Expected a separate regular staged copy: $name"
+    done
+}
+
 # Copy the selected stock and project C sources into the target tree.
 copy_extension_sources() {
+    check_staged_paths
     if (( ${#sources[@]} == 0 )); then return 0; fi
     cp -- "${sources[@]}" "$tsrc/"
 }
@@ -456,6 +482,7 @@ select_tcl_interpreter() {
 
 # Patch extension initializers and generate a fresh misc_ext_init.c in the target tree.
 generate_extension_dispatcher() {
+    check_staged_paths
     rm -f -- "$tsrc/misc_ext_init.c"
     (cd "$tsrc" && "$tcl" "$base/tool/patch_sqlite_misc_autoext.tcl" "${names[@]}" "${separate_names[@]}")
 }
