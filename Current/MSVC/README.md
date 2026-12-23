@@ -38,6 +38,15 @@ Automatic MSVC activation is local to the driver’s `setlocal` scope. Returning
 
 ## Presets and extensions
 
+The four [preset launchers](#presets) call the same build driver. See [Project extension hooks](#project-extension-hooks) for the five hook scripts and [Static Vec1 integration](#static-vec1-integration) for the Vec1 adapter and NMake rules.
+
+| Harness component | Files and roles |
+|---|---|
+| Core | [`sqlite_msbuild.bat`](sqlite_msbuild.bat) coordinates the build and calls [`msbuild.bat`](msbuild.bat) to activate or verify MSVC. |
+| Downloads and extraction | [`download_file.bat`](download_file.bat) fetches sources and dependencies. [`extract_archive.bat`](extract_archive.bat) uses Windows tar. [`extract_archive_7z.bat`](extract_archive_7z.bat) is the [optional 7-Zip alternative](#switching-to-7-zip). |
+| [Source preparation](#source-preparation-tools) | [`tool\stage_sources.bat`](tool/stage_sources.bat) runs [`tool\copy_here.tcl`](tool/copy_here.tcl), [`tool\patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl), and [`tool\bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) for amalgamated extensions. The Tcl scripts share [`tool\file_utils.tcl`](tool/file_utils.tcl). |
+| [DLL exports](#exports-and-import-library) | [`tool\generate_exports.tcl`](tool/generate_exports.tcl) converts `dumpbin` output into the export list for `sqlite3.def`. |
+
 ### Presets
 
 Run each launcher from its own build base.
@@ -879,7 +888,7 @@ set "VEC1_GUARD=VEC1"
 "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" --expect-guards %VEC1_GUARD% vec1.c
 ```
 
-The adapter replaces the final block containing `sqlite3_extension_init` and `sqlite3_vec1_extra_init`. Appending a wrapper alone would retain the loadable entry point and a second registration mechanism. It preserves the upstream AVX2 bridge and the macro that redirects `initExtension` to `initMultiExtension` in the scalar half of the dual build. The following wrapper must appear **after** that redirection.
+The [adapter](tool/patch_sqlite_vec1.tcl) replaces the final block containing `sqlite3_extension_init` and `sqlite3_vec1_extra_init`. Appending a wrapper alone would retain the loadable entry point and a second registration mechanism. It preserves the upstream AVX2 bridge and the macro that redirects `initExtension` to `initMultiExtension` in the scalar half of the dual build. The following wrapper must appear **after** that redirection.
 
 ```c
 #if !defined(VEC1SIMD) || VEC1SIMD==SCALAR
