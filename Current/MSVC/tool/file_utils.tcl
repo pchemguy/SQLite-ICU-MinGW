@@ -71,36 +71,51 @@ proc msvc_bootstrap_jim {} {
                 [info exists ::tcl_platform(bootstrap)] && $::tcl_platform(bootstrap)}]
 }
 
-# Return bare names, including hidden entries. With regularOnly, exclude all
-# reparse points. Change directory in Tcl so input names never enter CMD.
+# Return direct children, including hidden entries. The plain and lookup
+# modes exclude reparse points. Only a membership lookup may ignore unrelated
+# rows. A tree walk needs a complete listing or it must stop.
+# Change directory in Tcl so input names never enter CMD.
 # MSVC Jim passes exec to system() and does not capture stdout. The space in
 # the reserved output name forces Jim to quote it. Reject CMD expansions.
-proc msvc_directory {directory {regularOnly 0}} {
+proc msvc_directory {directory {mode all}} {
   set here [pwd]
   set fd [open_sibling [file join $here {.jim dir}] tmp listing]
   try {
     close $fd
     cd $directory
     set output $listing
-    set local [expr {[path_compare_form [pwd]] eq [path_compare_form $here]}]
+    set parent [path_compare_form [pwd]]
+    set local [expr {$parent eq [path_compare_form $here]}]
     if {$local} { set output [file tail $listing] }
     if {[string first % $output] >= 0 || [string first ! $output] >= 0} {
       error "cannot redirect a CMD directory listing in $here"
     }
-    set filter [expr {$regularOnly ? "/a:-l" : "/a"}]
-    if {[catch {exec dir /-s /-p /-l /b $filter > $output} message]} {
+    set filter [expr {$mode eq "all" ? "/a" : "/a:-l"}]
+    # Clear inherited DIR options in the child CMD only. Jim joins these
+    # arguments into "set DIRCMD=& dir /b ..." for system().
+    if {[catch {exec set {DIRCMD=&} dir /b $filter > $output} message]} {
       error "cannot enumerate $directory: $message"
     }
     set names {}
+    set prefix "$parent/"
+    set length [string length $prefix]
     set fd [open $listing r]
     try {
-      while {[gets $fd name] >= 0} {
-        set name [string trimright $name "\r"]
-        if {$name in {{} . ..}} { continue }
-        if {$local && [string equal -nocase $name $output]} { continue }
-        if {[file tail $name] ne $name || [string first "\\" $name] >= 0} {
-          error "expected a bare name in the directory listing for $directory"
+      while {[gets $fd row] >= 0} {
+        set name [string map {\\ /} [string trimright $row "\r"]]
+        # Strip only this directory's prefix. A matching basename in a
+        # different directory cannot establish that a component is safe.
+        if {[string equal -nocase -length $length $prefix $name]} {
+          set name [string range $name $length end]
+        } elseif {[string range $name 0 1] eq "./"} {
+          set name [string range $name 2 end]
         }
+        if {$name in {{} . ..}} { continue }
+        if {[string first / $name] >= 0 || [string first : $name] >= 0} {
+          if {$mode eq "lookup"} { continue }
+          error "unexpected directory entry for $directory: [list $row]"
+        }
+        if {$local && [string equal -nocase $name $output]} { continue }
         lappend names $name
       }
     } finally {
@@ -134,7 +149,7 @@ proc msvc_require_plain_path {path} {
     set parent [file dirname $node]
     set key [path_compare_form $parent]
     if {![info exists msvc_plain_names($key)]} {
-      set msvc_plain_names($key) [msvc_directory $parent 1]
+      set msvc_plain_names($key) [msvc_directory $parent lookup]
     }
     if {[lsearch -exact -nocase $msvc_plain_names($key) [file tail $node]] < 0} {
       error "$node: cannot verify a regular entry (symbolic link or other reparse point)"

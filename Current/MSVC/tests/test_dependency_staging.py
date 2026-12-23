@@ -175,8 +175,10 @@ def test_stock_stage_cached_bootstrap(stage, tmp_path):
     exceptions = {"rot13": "Rot", "sha1": "Sha"}
     expected = {exceptions.get(name, name.title()) for name in STOCK_NAMES}
     for attempt in range(2):
+        # Inherited recursive DIR output must not change the copy or staging checks.
         result = stage("EXTRA_SRC_STOCK", timeout=60, TCLSH_CMD=str(jim),
-                       TOOLDIR=str(STOCK / "tool"), TSRC=str(target), ERROR="[ERROR]")
+                       TOOLDIR=str(STOCK / "tool"), TSRC=str(target), ERROR="[ERROR]",
+                       DIRCMD="/s /l" if attempt else "")
         assert result.returncode == 0, (attempt, result.stdout, result.stderr)
         assert {p.name: p.read_bytes() for p in source.iterdir()} == original
         staged = {p.name: p.read_bytes() for p in target.iterdir()}

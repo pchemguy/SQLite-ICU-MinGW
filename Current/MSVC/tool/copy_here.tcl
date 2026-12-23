@@ -201,7 +201,7 @@ if {[msvc_bootstrap_jim]} {
     proc readdir {dir} {
         if {[info exists ::expandingGlob]} { msvc_require_plain_path $dir }
         set names [msvc_directory $dir]
-        if {[llength $names] && [lsort $names] ne [lsort [msvc_directory $dir 1]]} {
+        if {[llength $names] && [lsort $names] ne [lsort [msvc_directory $dir plain]]} {
             error "cannot traverse a directory containing a reparse point: $dir"
         }
         return $names

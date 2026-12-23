@@ -19,8 +19,8 @@ def run(tmp_path):
     if not tcl:
         pytest.skip("requires jimsh0.exe or tclsh")
 
-    def invoke(script, *args, error=None):
-        result = subprocess.run([tcl, TOOL / script, *args], cwd=tmp_path,
+    def invoke(script, *args, error=None, cwd=tmp_path):
+        result = subprocess.run([tcl, TOOL / script, *args], cwd=cwd,
                                 text=True, capture_output=True, timeout=15)
         if error is None:
             assert result.returncode == 0, result.stderr
@@ -198,7 +198,7 @@ set ::tcl_platform(bootstrap) 1
 set ::base [pwd]
 proc readdir {args} { error "unsafe native readdir" }
 proc exec {args} {
-    if {[lindex $args 0] ne "dir" || [lindex $args end-1] ne ">"} {
+    if {"dir" ni $args || "/b" ni $args || [lindex $args end-1] ne ">"} {
         error "unexpected command: $args"
     }
     # Simulate stat and normalize reporting alias.c as an ordinary file.
@@ -207,10 +207,18 @@ proc exec {args} {
         set names [list [file tail $::base]]
     } else {
         switch -- [file tail [pwd]] {
+            vec1 { set names [list [string map {/ \\} "[string toupper [pwd]]/out"]] }
+            out { set names {{.\build}} }
+            build {
+                set names [list "[pwd]/nested/tsrc" "[file dirname [pwd]]/other/tsrc"]
+                if {![file exists omit]} { lappend names "[pwd]/tsrc" }
+            }
+            misc { set names {csv.c} }
             {source & headers} {
                 if {[file exists old.h]} { set names {old.h} } else { set names {{nested file.h} .private} }
             }
-            input { set names {{source & headers} inaccessible include} }
+            input { set names {{source & headers} inaccessible malformed include} }
+            malformed { set names {{nested\child.h}} }
             include { set names {nested} }
             nested {
                 set names {old.h}
@@ -260,7 +268,29 @@ def test_msvc_jim_directory_access(tmp_path, run, simulated_jim):
     (tmp_path / "input/inaccessible").mkdir()
     run(wrapper, TOOL / "copy_here.tcl", "input/inaccessible", error="cannot enumerate")
     assert not (tmp_path / "inaccessible").exists()
+    (tmp_path / "input/malformed").mkdir()
+    run(wrapper, TOOL / "copy_here.tcl", "input/malformed", error="unexpected directory entry")
+    assert not (tmp_path / "malformed").exists()
     assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_msvc_jim_stock_copy_paths(tmp_path, run, simulated_jim):
+    """Check the ext/misc -> out/build/tsrc path against qualified CMD rows."""
+    source = tmp_path / "vec1/out/sqlite/ext/misc"
+    source.mkdir(parents=True)
+    dest = tmp_path / "vec1/out/build/tsrc"
+    dest.mkdir(parents=True)
+    (source / "csv.c").write_bytes(b"original")
+    args = (simulated_jim, TOOL / "copy_here.tcl", "--files-to", dest, "csv.c")
+    run(*args, cwd=source)
+    assert (dest / "csv.c").read_bytes() == b"original"
+
+    # With the direct entry missing, neither of the other two matches counts.
+    (dest / "csv.c").write_bytes(b"keep")
+    (dest.parent / "omit").touch()
+    run(*args, cwd=source, error="reparse point")
+    assert (dest / "csv.c").read_bytes() == b"keep"
+    assert not list(tmp_path.rglob(".jim dir.*"))
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["modeled", "ntfs"])
