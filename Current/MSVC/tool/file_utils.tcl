@@ -11,7 +11,8 @@
 # Keep the MSVC and GCC copies identical. No command-line entry point or pid
 # is required. On Windows Jim, a failed replacement restores the previous file
 # or reports the backup path if restoration fails. Each file is independent.
-# MSVC's bootstrap Jim uses CMD for directory listings and reparse checks.
+# MSVC's bootstrap Jim uses CMD to check existing path components, including
+# the staging root. Cache listings only while inspecting pre-existing inputs.
 # Concurrent writers and recovery from process termination are out of scope.
 #===============================================================================
 
@@ -44,13 +45,16 @@ proc path_is_within {base path} {
 }
 
 # Reserve a new sibling by opening it exclusively. This also protects
-# dangling links on platforms where file exists cannot see them.
-proc open_sibling {filename suffix pathVar} {
+# dangling links on platforms where file exists cannot see them. A caller
+# reserving a tree can also exclude a retained companion directory.
+proc open_sibling {filename suffix pathVar {companion ""}} {
   upvar 1 $pathVar path
   set failures 0
   for {set n 0} {1} {incr n} {
     set path "${filename}.$n.$suffix"
     if {[file exists $path]} { continue }
+    if {$companion ne "" && ([file exists "$path$companion"] ||
+        ![catch {file lstat "$path$companion" stat}])} { continue }
     if {![catch {open $path {WRONLY CREAT EXCL}} channel]} { return $channel }
     if {![catch {file lstat $path stat}]} { continue }
     # Some Jim builds report the same generic error code for an occupied
@@ -106,6 +110,35 @@ proc msvc_directory {directory {regularOnly 0}} {
   } finally {
     cd $here
     file delete $listing
+  }
+}
+
+# _fullpath only expands the spelling. Check a path from the common directory
+# down, before entering a child that could be a junction. Include the current
+# directory itself for staged paths. A drive mapping above it is immaterial.
+# Pass existing names only. For a new output, check its existing parent.
+proc msvc_require_plain_path {path} {
+  if {![msvc_bootstrap_jim]} { return }
+  global msvc_plain_names
+  set here [file normalize .]
+  set node [file normalize [string map {\\ /} $path]]
+  set components {}
+  while {1} {
+    set parent [file dirname $node]
+    if {$node eq $parent || [regexp {^([A-Za-z]:/?|//[^/]+/[^/]+/?)$} $node]} { break }
+    lappend components $node
+    if {[path_is_within $node $here]} { break }
+    set node $parent
+  }
+  foreach node [lreverse $components] {
+    set parent [file dirname $node]
+    set key [path_compare_form $parent]
+    if {![info exists msvc_plain_names($key)]} {
+      set msvc_plain_names($key) [msvc_directory $parent 1]
+    }
+    if {[lsearch -exact -nocase $msvc_plain_names($key) [file tail $node]] < 0} {
+      error "$node: cannot verify a regular entry (symbolic link or other reparse point)"
+    }
   }
 }
 

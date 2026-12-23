@@ -280,6 +280,8 @@ def test_drop_in_hook(build_root, tmp_path, pytestconfig):
     (harness / "dropin probe.c").write_text("""
 #include "sqlite3ext.h"
 SQLITE_EXTENSION_INIT1
+#define EXAMPLE /* A comment may span
+                   physical lines. */ int sqlite3GhostInit(sqlite3 *db){return 0;}
 static void dropinProbe(sqlite3_context *ctx, int argc, sqlite3_value **argv){
     sqlite3_result_int(ctx, 42);
 }

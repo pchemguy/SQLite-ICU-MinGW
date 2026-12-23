@@ -16,7 +16,8 @@
 #      the baseline object defines this entry point. Compile with VEC1_STATIC
 #      and SQLITE_CORE. Never append this file to the SQLite amalgamation.
 #   4. Reject an existing destination matching the upstream file before
-#      writing. The adjacent file_utils.tcl stages and replaces the output
+#      writing. MSVC Jim checks both paths for directory junctions and other
+#      reparse points. The adjacent file_utils.tcl stages and replaces the output
 #      with rollback on Windows Jim. Run with SQLite's Jim or Tcl 8.6.
 #===============================================================================
 
@@ -96,6 +97,14 @@ lassign $argv src dst
 if {[file exists $dst] &&
     [path_compare_form [normalize_existing $src]] eq [path_compare_form [normalize_existing $dst]]} {
     error "The staged Vec1 destination must differ from the upstream source"
+}
+if {[msvc_bootstrap_jim]} {
+    msvc_require_plain_path $src
+    if {[file exists $dst]} {
+        msvc_require_plain_path $dst
+    } else {
+        msvc_require_plain_path [file dirname [string map {\\ /} $dst]]
+    }
 }
 set in [open $src r]
 try {

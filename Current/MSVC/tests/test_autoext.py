@@ -60,6 +60,24 @@ def test_preserve_registration(tmp_path, patch, separator):
     assert "SQLITE_ENABLE_ROT\n" in (tmp_path / "misc_ext_init.c").read_text()
 
 
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_multiline_comment_in_macro(tmp_path, patch, eol):
+    """A block comment cannot end a directive and expose a fake initializer."""
+    demo = tmp_path / "demo.c"
+    macro = ("#define EXAMPLE /* first\nsecond */ "
+             "int sqlite3GhostInit(sqlite3 *db){return 0;}\n")
+    original = macro.replace("\n", eol).encode()
+    demo.write_bytes(original)
+    patch(demo.name, errors=("no supported initializer",))
+    assert demo.read_bytes() == original
+    assert not (tmp_path / "misc_ext_init.c").exists()
+    demo.write_bytes(original + loadable("demo").replace("\n", eol).encode())
+    patch(demo.name)
+    assert demo.read_text().startswith(macro)
+    dispatcher = (tmp_path / "misc_ext_init.c").read_text()
+    assert "sqlite3DemoInit(db)" in dispatcher and "Ghost" not in dispatcher
+
+
 def test_match_definitions_only(tmp_path, patch):
     """Ignore prototypes, directives, comments and literals. Preserve the original tokens."""
     src = tmp_path / "demo.c"

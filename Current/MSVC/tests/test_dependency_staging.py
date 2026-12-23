@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,8 @@ COPY = "copy_here.tcl"
 PATCH = "patch_sqlite_misc_autoext.tcl"
 BUNDLE = "bundle_extra_src.tcl"
 ADAPT = "patch_sqlite_vec1.tcl"
+STOCK_NAMES = ("compress csv decimal fuzzer noop prefixes regexp remember rot13 "
+               "series sha1 shathree sqlar uint uuid").split()
 
 
 @pytest.fixture
@@ -27,7 +30,7 @@ def stage(tmp_path):
                        b"call :%1\r\nexit /b %errorlevel%\r\n"
                        + (STOCK / "sqlite_msbuild.bat").read_bytes())
 
-    def run(label, **extra):
+    def run(label, *, timeout=20, **extra):
         env = os.environ.copy()
         env.update(NO_COLOR="1", OUT=str(tmp_path), CACHEDIR=str(tmp_path),
                    THIRDDIR=str(tmp_path), ZLIBDIR=str(tmp_path / "zlib"),
@@ -36,7 +39,7 @@ def stage(tmp_path):
                    ICUBINDIR=str(tmp_path / "icu/bin64"), SQLITEDIR=str(tmp_path / "sqlite"),
                    SQLITE_MAKEFILE=str(tmp_path / "sqlite/Makefile.msc"), **extra)
         return subprocess.run([os.environ["COMSPEC"], "/d", "/c", driver.name, label],
-                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=20)
+                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=timeout)
     return run
 
 
@@ -73,7 +76,8 @@ if name == os.environ.get("FAIL_SCRIPT"):
     ("sqlite_ext_vec1.bat", ADAPT, "Stage Vec1"),
     ("sqlite_ext_vec1.bat", PATCH, "Register Vec1"),
 ])
-@pytest.mark.parametrize("status", [37, -1073741571], ids=["ordinary", "stack-overflow"])
+@pytest.mark.parametrize("status", [37, -1073741571, -1073741819],
+                         ids=["ordinary", "stack-overflow", "access-violation"])
 def test_stage_reports_silent_exit(stage, staging_tools, tmp_path, owner, script, step, status):
     """Preserve the original status through the hook and driver. Stop on failure."""
     sequence = [COPY, PATCH, BUNDLE]
@@ -124,8 +128,7 @@ def test_stock_stage_real_tools(stage, tmp_path):
     source.mkdir(parents=True)
     target = tmp_path / "target sources"
     target.mkdir()
-    names = ("compress csv decimal fuzzer noop prefixes regexp remember rot13 "
-             "series sha1 shathree sqlar uint uuid").split()
+    names = STOCK_NAMES
     for name in names:
         (source / f"{name}.c").write_text(
             '#include "sqlite3.h"\n'
@@ -139,6 +142,53 @@ def test_stock_stage_real_tools(stage, tmp_path):
         for name in names:
             assert '#include "sqlite3.h"' in (source / f"{name}.c").read_text()
             assert "sqlite public header already supplied" in (target / f"{name}.c").read_text()
+
+
+def cached_stock_sources():
+    """Read only the 15 selected stock files. A malformed cache is a failure."""
+    names = [name + ".c" for name in STOCK_NAMES]
+    archive = STOCK / "out/cache/sqlite.zip"
+    if archive.is_file():
+        with zipfile.ZipFile(archive) as z:
+            roots = [path[:-len("csv.c")] for path in z.namelist()
+                     if path.endswith("/ext/misc/csv.c") or path == "ext/misc/csv.c"]
+            assert len(roots) == 1, (archive, roots)
+            return {name: z.read(roots[0] + name) for name in names}
+    folder = STOCK / "out/sqlite/ext/misc"
+    if not folder.is_dir():
+        pytest.skip("requires out/cache/sqlite.zip or out/sqlite/ext/misc")
+    return {name: (folder / name).read_bytes() for name in names}
+
+
+def test_stock_stage_cached_bootstrap(stage, tmp_path):
+    """Run the actual stock batch stage twice with SQLite's MSVC bootstrap Jim."""
+    jim = STOCK / "out/build/jimsh0.exe"
+    if not jim.is_file():
+        pytest.skip("requires out/build/jimsh0.exe from an MSVC build")
+    original = cached_stock_sources()
+    source = tmp_path / "sqlite/ext/misc"
+    source.mkdir(parents=True)
+    for name, data in original.items():
+        (source / name).write_bytes(data)
+    target = tmp_path / "tsrc"
+    target.mkdir()
+    exceptions = {"rot13": "Rot", "sha1": "Sha"}
+    expected = {exceptions.get(name, name.title()) for name in STOCK_NAMES}
+    for attempt in range(2):
+        result = stage("EXTRA_SRC_STOCK", timeout=60, TCLSH_CMD=str(jim),
+                       TOOLDIR=str(STOCK / "tool"), TSRC=str(target), ERROR="[ERROR]")
+        assert result.returncode == 0, (attempt, result.stdout, result.stderr)
+        assert {p.name: p.read_bytes() for p in source.iterdir()} == original
+        staged = {p.name: p.read_bytes() for p in target.iterdir()}
+        assert set(staged) == set(original) | {"misc_ext_init.c"}
+        dispatcher = staged["misc_ext_init.c"].decode("ascii")
+        calls = re.findall(r"rc = sqlite3(\w+)Init\(db\)", dispatcher)
+        assert len(calls) == 15 and set(calls) == expected
+        assert all(b"sqlite public header already supplied" in staged[name] for name in original)
+        if attempt == 0:
+            first = staged
+        else:
+            assert staged == first
 
 
 def test_extract_relative_paths_without_changing_cwd(tmp_path):

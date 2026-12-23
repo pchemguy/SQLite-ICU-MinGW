@@ -366,6 +366,95 @@ names=(demo.c)
         assert dispatcher.read_text() == "keep\n" and alias.samefile(dispatcher)
 
 
+@pytest.mark.parametrize("target", ["other-input", "unrelated", "staged", "failed-copy"])
+def test_copy_replaces_hard_links_without_writing_through_them(tmp_path, target):
+    staged = tmp_path / "tsrc"
+    staged.mkdir()
+    one, two = tmp_path / "one.c", tmp_path / "two.c"
+    one.write_bytes(b"one")
+    two.write_bytes(b"two")
+    original = two if target == "other-input" else tmp_path / "original"
+    if original != two:
+        original.write_bytes(b"keep")
+    os.link(original, staged / one.name)
+    if target == "staged":
+        os.link(original, staged / two.name)
+    if target == "failed-copy":
+        two.unlink()
+    result = shell(r'''
+source "$1" --help
+tsrc=$2
+sources=("$3" "$4")
+names=(one.c two.c)
+copy_extension_sources
+''', BASE / "sqlite_build.sh", staged, one, two)
+    assert original.read_bytes() == (b"two" if original == two else b"keep")
+    assert not list(staged.glob(".sources.*"))
+    if target == "failed-copy":
+        assert result.returncode and (staged / one.name).samefile(original)
+    else:
+        assert result.returncode == 0, result.stderr
+        assert (staged / one.name).read_bytes() == b"one"
+        assert (staged / two.name).read_bytes() == b"two"
+        assert not (staged / one.name).samefile(original)
+        assert not (staged / two.name).samefile(staged / one.name)
+
+
+def test_static_callback_cannot_overwrite_linked_source(tmp_path):
+    staged = tmp_path / "tsrc"
+    staged.mkdir()
+    source = tmp_path / "original.c"
+    source.write_bytes(b"keep")
+    os.link(source, staged / "static.c")
+    result = shell(r'''
+source "$1" --help
+tsrc=$2
+separate_names=(static.c)
+copy_extension_sources
+''', BASE / "sqlite_build.sh", staged)
+    assert result.returncode and "separate regular staged copy" in result.stderr
+    assert source.read_bytes() == b"keep" and source.samefile(staged / "static.c")
+
+
+@pytest.mark.parametrize(("guards", "error"), [
+    ("ALPHA ALPHA GAMMA", "Duplicate extension guard"),
+    ("BETA ALPHA GAMMA", "alpha.c"),
+    ("ALPHA GAMMA BETA", "beta.c"),
+    ("ALPHA BETA", "guard count"),
+    ("ALPHA BETA GAMMA", None),
+])
+def test_dispatcher_checks_each_hook_guard(tmp_path, guards, error):
+    """A static hook can register between two amalgamated sources."""
+    tcl = shutil.which("jimsh") or shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires jimsh or tclsh")
+    for name in ("alpha", "beta", "gamma"):
+        (tmp_path / f"{name}.c").write_text(
+            f"int sqlite3{name.title()}Init(sqlite3 *db){{return 0;}}\n")
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+tsrc=$2
+tcl=$3
+source "$base/tool/sources.sh"
+add_source alpha.c "$4"
+macros+=("$5")
+separate_names+=(beta.c)
+add_source gamma.c "${6:-GAMMA}"
+if (( $# == 5 )); then unset 'macros[2]'; fi
+validate_extension_names
+generate_extension_dispatcher
+''', BASE, tmp_path, tcl, *guards.split())
+    dispatcher = tmp_path / "misc_ext_init.c"
+    if error:
+        assert result.returncode != 0 and error in result.stderr, result
+        assert not dispatcher.exists()
+        assert all("_Standalone" not in f.read_text() for f in tmp_path.glob("*.c"))
+    else:
+        assert result.returncode == 0, result.stderr
+        assert dispatcher.read_text().count("rc = sqlite3") == 3
+
+
 def test_dispatcher_on_a_small_stack(tmp_path):
     """Exercise the shared Windows scanner with the 1 MiB stack used by MSVC."""
     tcl = shutil.which("jimsh") or shutil.which("tclsh")

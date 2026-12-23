@@ -19,7 +19,9 @@
 # The adjacent file_utils.tcl supplies path checks and rollback. SQLite's
 # bootstrap Jim only copies individual files, so walk directories explicitly
 # there. MSVC Jim uses CMD directory listings for globbing, directory copies
-# and recursive cleanup. Full Tcl handles its own recursive copies.
+# and recursive cleanup. Check existing destination trees for reparse points
+# before swapping. Report retained backups and skip them on the next run.
+# Full Tcl handles its own recursive copies.
 #
 # Usage:
 #   jimsh0 copy_here.tcl --files-to DIR FILE ?FILE ...?
@@ -48,7 +50,13 @@ proc expandArgument {argument} {
         return [list $argument]
     }
 
-    return [glob -nocomplain -- $argument]
+    # Jim calls readdir during globbing, before copyOne can check a match.
+    set ::expandingGlob 1
+    try {
+        return [glob -nocomplain -- $argument]
+    } finally {
+        unset ::expandingGlob
+    }
 }
 
 # Jim's file copy can lose a buffered write error on close. Use the shared
@@ -87,10 +95,28 @@ proc copyTree {source target} {
     }
 }
 
+# MSVC Jim refuses to traverse reparse entries during recursive cleanup.
+# Check the old tree with the same reader before making a replacement live.
+proc checkOldTree {root} {
+    if {![msvc_bootstrap_jim]} { return }
+    msvc_require_plain_path $root
+    set pending [list $root]
+    while {[llength $pending]} {
+        set dir [lindex $pending end]
+        set pending [lrange $pending 0 end-1]
+        if {![file isdirectory $dir]} { continue }
+        foreach name [readdir $dir] {
+            set child [file join $dir $name]
+            if {[file isdirectory $child]} { lappend pending $child }
+        }
+    }
+}
+
 # Keep old and new trees separate. Never remove the backup after a failed
 # restore. Only remove the staging directory when it is empty.
 proc copyOne {matchedPath destinationDir {filesOnly 0}} {
     global seen
+    msvc_require_plain_path $matchedPath
     set source [file normalize $matchedPath]
     set key [path_compare_form $source]
     if {[info exists seen($key)]} { return }
@@ -106,7 +132,8 @@ proc copyOne {matchedPath destinationDir {filesOnly 0}} {
         return
     }
 
-    set lock [open_sibling $destination tmp marker]
+    if {[file exists $destination]} { checkOldTree $destination }
+    set lock [open_sibling $destination tmp marker .dir]
     try {
         close $lock
         set stage "$marker.dir"
@@ -121,7 +148,9 @@ proc copyOne {matchedPath destinationDir {filesOnly 0}} {
             if {[file exists $destination] || ![catch {file lstat $destination stat}]} {
                 file rename $destination $old
                 finish_install $new $destination $old
-                file delete -force $old
+                if {[catch {file delete -force $old} message]} {
+                    error "installed $destination but could not finish backup cleanup at $old: $message"
+                }
             } else {
                 file rename $new $destination
             }
@@ -153,6 +182,7 @@ if {[lindex $argv 0] eq "--files-to"} {
     }
     set dest [string map {\\ /} [lindex $argv 1]]
     if {![file isdirectory $dest]} { error "expected an existing directory: $dest" }
+    msvc_require_plain_path $dest
     set destinationDir [file normalize $dest]
     foreach arg [lrange $argv 2 end] {
         set path [string map {\\ /} $arg]
@@ -169,6 +199,7 @@ if {[lindex $argv 0] eq "--files-to"} {
 # Never follow a reparse point while copying or removing a directory tree.
 if {[msvc_bootstrap_jim]} {
     proc readdir {dir} {
+        if {[info exists ::expandingGlob]} { msvc_require_plain_path $dir }
         set names [msvc_directory $dir]
         if {[llength $names] && [lsort $names] ne [lsort [msvc_directory $dir 1]]} {
             error "cannot traverse a directory containing a reparse point: $dir"
@@ -178,6 +209,7 @@ if {[msvc_bootstrap_jim]} {
 }
 
 set destinationDir [file normalize .]
+msvc_require_plain_path $destinationDir
 set failed 0
 
 foreach rawArgument $argv {

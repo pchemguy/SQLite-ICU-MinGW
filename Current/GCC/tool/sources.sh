@@ -34,11 +34,12 @@ unpack_zip() {
     printf '%s\n' "${roots[0]}"
 }
 
-# Append a C source path and its feature macro to the ordered extension lists.
+# Keep the guard's registration position even when static hooks interleave.
 add_source() {
     sources+=("$1")
     names+=("${1##*/}")
     macros+=("$2")
+    guard_sources[${#macros[@]}-1]=${1##*/}
 }
 
 # Register a Make fragment ($1) and its optional NAME=value arguments in hook order.

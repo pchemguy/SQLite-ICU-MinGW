@@ -17,6 +17,7 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
+declare -a guard_sources=()
 declare -a separate_names=() hook_inputs=() make_extensions=()
 declare -i stock_count=0
 declare -a download_urls=() download_targets=()
@@ -286,8 +287,9 @@ collect_extensions() {
 # All hooks share one tsrc. Reject collisions before copying a source or
 # clearing the previous dispatcher, including separately compiled inputs.
 validate_extension_names() {
-    local name previous
+    local name previous index guard separate=0
     local -a seen=()
+    local -A guards=()
     for name in "${names[@]}" "${separate_names[@]}"; do
         [[ ${name##*/} != misc_ext_init.c ]] || die 'misc_ext_init.c is reserved for the dispatcher.'
         [[ -n $name && $name != */* ]] || die "Expected a staged basename: $name"
@@ -295,6 +297,19 @@ validate_extension_names() {
             [[ $previous != "$name" ]] || die "Duplicate staged basename: $name"
         done
         seen+=("$name")
+    done
+    (( ${#macros[@]} == ${#seen[@]} )) || die 'Extension source and guard counts differ.'
+    # add_source recorded its guard positions. The remaining positions belong
+    # to separately compiled sources in their own registration order.
+    for index in "${!macros[@]}"; do
+        guard=${macros[index]}
+        [[ $guard =~ ^[A-Z0-9_]+$ ]] || die "Invalid extension guard: $guard"
+        [[ ! ${guards[$guard]+set} ]] || die "Duplicate extension guard: $guard"
+        guards[$guard]=1
+        if [[ ! ${guard_sources[index]+set} ]]; then
+            guard_sources[index]=${separate_names[separate]}
+            (( separate += 1 ))
+        fi
     done
 }
 
@@ -448,21 +463,35 @@ invalidate_extension_stamp() {
     rm -f -- "$extension_stamp"
 }
 
-# Check before cp can follow an old link, and again after hooks stage their files.
+# Reject links to the dispatcher and special files before and after callbacks.
 check_staged_paths() {
     local name
+    [[ -d $tsrc && ! -L $tsrc ]] || die "Expected a regular staging directory: $tsrc"
     for name in "${names[@]}" "${separate_names[@]}"; do
-        [[ ! -L $tsrc/$name && ! $tsrc/$name -ef $tsrc/misc_ext_init.c ]] ||
+        [[ ! -L $tsrc/$name && ( ! -e $tsrc/$name || -f $tsrc/$name ) &&
+            ! $tsrc/$name -ef $tsrc/misc_ext_init.c ]] ||
+            die "Expected a separate regular staged copy: $name"
+    done
+    # Static callbacks may copy in place. Never hand them a shared inode.
+    for name in "${separate_names[@]}"; do
+        [[ ! -e $tsrc/$name || $(stat -c %h -- "$tsrc/$name") == 1 ]] ||
             die "Expected a separate regular staged copy: $name"
     done
 }
 
-# Copy the selected stock and project C sources into the target tree.
-copy_extension_sources() {
+# Finish copying the whole group before replacing any destination. Renames
+# within tsrc break existing hard links without writing to the other names.
+copy_extension_sources() (
+    local pending name
     check_staged_paths
     if (( ${#sources[@]} == 0 )); then return 0; fi
-    cp -- "${sources[@]}" "$tsrc/"
-}
+    pending=$(mktemp -d -- "$tsrc/.sources.XXXXXXXX")
+    trap 'rm -rf -- "${pending:?}"' EXIT
+    cp -- "${sources[@]}" "$pending/"
+    for name in "${names[@]}"; do
+        mv -fT -- "$pending/$name" "$tsrc/$name"
+    done
+)
 
 # Run the preparation callbacks registered by the selected project hooks.
 run_extension_prepare_hooks() {
@@ -480,11 +509,16 @@ select_tcl_interpreter() {
     fi
 }
 
-# Patch extension initializers and generate a fresh misc_ext_init.c in the target tree.
+# Have Tcl verify each guard against its own definition before installing edits.
 generate_extension_dispatcher() {
+    local index
+    local -a pairs=()
     check_staged_paths
+    for index in "${!macros[@]}"; do
+        pairs+=("${macros[index]}" "${guard_sources[index]}")
+    done
     rm -f -- "$tsrc/misc_ext_init.c"
-    (cd "$tsrc" && "$tcl" "$base/tool/patch_sqlite_misc_autoext.tcl" "${names[@]}" "${separate_names[@]}")
+    (cd "$tsrc" && "$tcl" "$base/tool/patch_sqlite_misc_autoext.tcl" --expect-guards "${pairs[@]}")
 }
 
 # Require one generated dispatcher entry for every registered build macro.

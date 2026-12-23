@@ -1,5 +1,6 @@
 """Portable file staging checks with SQLite's bootstrap Jim or Tcl 8.6."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -182,8 +183,9 @@ def test_copy_files_and_directories(tmp_path, run):
     assert not list(tmp_path.glob("*.tmp*"))
 
 
-def test_msvc_jim_directory_access(tmp_path, run):
-    """Exercise Windows Jim's directory checks without invoking its native reader."""
+@pytest.fixture
+def simulated_jim(tmp_path):
+    """Model CMD hiding reparse entries even when Jim sees ordinary paths."""
     wrapper = tmp_path / "directory.tcl"
     wrapper.write_text(r"""
 set tool [lindex $argv 0]
@@ -193,6 +195,7 @@ set ::tcl_platform(platform) windows
 set ::tcl_platform(os) windows
 set ::tcl_platform(engine) Jim
 set ::tcl_platform(bootstrap) 1
+set ::base [pwd]
 proc readdir {args} { error "unsafe native readdir" }
 proc exec {args} {
     if {[lindex $args 0] ne "dir" || [lindex $args end-1] ne ">"} {
@@ -200,13 +203,26 @@ proc exec {args} {
     }
     # Simulate stat and normalize reporting alias.c as an ordinary file.
     # Only a directory listing that excludes reparse points can distinguish it.
-    switch -- [file tail [pwd]] {
-        {source & headers} { set names {{nested file.h} .private} }
-        old { set names {old.h} }
-        inaccessible { error "cannot enumerate" }
-        default {
-            set names {real.c}
-            if {"/a:-l" ni $args} { lappend names alias.c }
+    if {[pwd] eq [file dirname $::base]} {
+        set names [list [file tail $::base]]
+    } else {
+        switch -- [file tail [pwd]] {
+            {source & headers} {
+                if {[file exists old.h]} { set names {old.h} } else { set names {{nested file.h} .private} }
+            }
+            input { set names {{source & headers} inaccessible include} }
+            include { set names {nested} }
+            nested {
+                set names {old.h}
+                if {"/a:-l" ni $args} { lappend names via }
+            }
+            old { set names {old.h} }
+            inaccessible { error "cannot enumerate" }
+            via { error "followed a reparse point" }
+            default {
+                set names {real.c input include {source & headers} demo.c upstream.c}
+                if {"/a:-l" ni $args} { lappend names alias.c via }
+            }
         }
     }
     set fd [open [lindex $args end] w]
@@ -215,6 +231,12 @@ proc exec {args} {
 }
 source $tool
 """)
+    return wrapper
+
+
+def test_msvc_jim_directory_access(tmp_path, run, simulated_jim):
+    """Exercise Windows Jim's directory checks without invoking its native reader."""
+    wrapper = simulated_jim
     data = b"int sqlite3RealInit(sqlite3 *db){return 0;}\n"
     for name in ("real.c", "alias.c"):
         (tmp_path / name).write_bytes(data)
@@ -239,6 +261,91 @@ source $tool
     run(wrapper, TOOL / "copy_here.tcl", "input/inaccessible", error="cannot enumerate")
     assert not (tmp_path / "inaccessible").exists()
     assert not list(tmp_path.glob("*.tmp*"))
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["modeled", "ntfs"])
+def test_reparse_ancestors(tmp_path, run, simulated_jim, native):
+    """Refuse a junction before any stage can change files through it."""
+    if native and (os.name != "nt" or not (BASE / "out/build/jimsh0.exe").is_file()):
+        pytest.skip("requires Windows and MSVC bootstrap Jim")
+    front = [] if native else [simulated_jim]
+
+    def junction(path):
+        if not native:
+            path.mkdir()
+            return path
+        target = tmp_path / ("external-" + path.parent.name)
+        target.mkdir()
+        subprocess.run([os.environ["COMSPEC"], "/d", "/c", "mklink", "/J",
+                        path.relative_to(tmp_path), target.name], cwd=tmp_path,
+                       check=True, capture_output=True, timeout=10)
+        return target
+
+    via = tmp_path / "via"
+    external = junction(via)
+    (external / "inner").mkdir()
+    header = external / "inner/sub.h"
+    original = b'#include "sqlite3.h"\n'
+    header.write_bytes(original)
+    demo = tmp_path / "demo.c"
+    demo.write_bytes(b'#include "via/inner/sub.h"\n')
+    (tmp_path / "upstream.c").write_bytes(b"check paths before parsing")
+    for tool, args in [
+        ("bundle_extra_src.tcl", ["demo.c"]),
+        ("patch_sqlite_vec1.tcl", ["upstream.c", "via/inner/vec1.c"]),
+        ("copy_here.tcl", ["--files-to", "via/inner", "demo.c"]),
+        ("copy_here.tcl", ["via/inner"]),
+    ]:
+        run(*front, TOOL / tool, *args, error="reparse point")
+    assert header.read_bytes() == original and list(header.parent.iterdir()) == [header]
+    assert demo.read_bytes() == b'#include "via/inner/sub.h"\n'
+    assert not (tmp_path / "inner").exists()
+
+    src = tmp_path / "input/include"
+    src.mkdir(parents=True)
+    (src / "new.h").touch()
+    old = tmp_path / "include/nested"
+    old.mkdir(parents=True)
+    (old / "old.h").write_bytes(b"keep")
+    other = junction(old / "via")
+    (other / "protected.h").write_bytes(b"protected")
+    run(*front, TOOL / "copy_here.tcl", "input/include", error="reparse point")
+    assert (old / "old.h").read_bytes() == b"keep"
+    assert (other / "protected.h").read_bytes() == b"protected"
+    assert not (tmp_path / "include/new.h").exists()
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_copy_retry_after_cleanup_error(tmp_path, run):
+    """An installed tree and a retained backup must both survive a cleanup failure."""
+    wrapper = tmp_path / "fail-cleanup.tcl"
+    wrapper.write_text(r"""
+set tool [lindex $argv 0]
+set argv [list source/include]
+rename file original_file
+proc file {op args} {
+    if {$op eq "delete" && [string match "*/old" [lindex $args end]]} {
+        error "injected cleanup failure"
+    }
+    return [uplevel 1 [list original_file $op {*}$args]]
+}
+source $tool
+""")
+    source = tmp_path / "source/include"
+    source.mkdir(parents=True)
+    (source / "new.h").write_bytes(b"one")
+    dest = tmp_path / "include"
+    dest.mkdir()
+    (dest / "old.h").write_bytes(b"keep")
+    run(wrapper, TOOL / "copy_here.tcl", error="include.0.tmp.dir/old")
+    assert (dest / "new.h").read_bytes() == b"one"
+    backup = tmp_path / "include.0.tmp.dir/old/old.h"
+    assert backup.read_bytes() == b"keep"
+    (source / "new.h").write_bytes(b"two")
+    run("copy_here.tcl", "source/include")
+    assert (dest / "new.h").read_bytes() == b"two"
+    assert backup.read_bytes() == b"keep"
+    assert list(tmp_path.glob("*.tmp*")) == [backup.parents[1]]
 
 
 def test_stage_literal_files(tmp_path, run):

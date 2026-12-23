@@ -17,8 +17,10 @@
 # a literal #pragma once with a comment. The source header retains its pragma.
 #
 # Before writing, the script checks the targets, include paths, and reachable
-# graph for errors, including cycles. Both graph walks keep their state in
-# Tcl arrays so include depth does not consume bootstrap Jim's call stack.
+# graph for errors, including cycles. MSVC Jim checks the staging root and
+# existing include components for reparse points before expanding them.
+# Both walks keep their state in Tcl arrays so include depth does not
+# consume bootstrap Jim's call stack.
 # The script then patches changed files in place, dependencies first,
 # including headers discovered below tsrc. It preserves bytes outside each
 # replacement, including mixed line endings.
@@ -66,6 +68,7 @@ proc trace_file {operation filename} {
 }
 
 set srcdir [file normalize "."]
+msvc_require_plain_path $srcdir
 
 # Padding for SQLite-style section comments.
 set s78 \
@@ -124,6 +127,7 @@ proc resolve_target {name} {
   if {![file isfile $path]} {
     error "target does not exist or is not a regular file: $path"
   }
+  msvc_require_plain_path $path
   set path [normalize_existing $path]
   if {![path_is_within $srcdir $path]} {
     error "target escapes source directory: $name"
@@ -154,6 +158,7 @@ proc resolve_include {includeName includingFile lineNumber} {
     } else {
       set candidate "[string trimright $candidate /]/$part"
       if {[file exists $candidate]} {
+        msvc_require_plain_path $candidate
         set candidate [normalize_existing $candidate]
         if {![path_is_within $srcdir $candidate]} {
           error "$includingFile:$lineNumber: include escapes source directory: $includeName"

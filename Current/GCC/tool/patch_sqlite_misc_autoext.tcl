@@ -8,8 +8,11 @@
 #              C filenames. Keep file_utils.tcl beside the script. An existing
 #              path is one argument even if it contains spaces. A non-path
 #              argument can hold a space-separated list of simple filenames.
+#              With --expect-guards GUARD FILE ?GUARD FILE ...?, each literal
+#              file must derive its paired guard suffix before any edits.
 # INPUT:       Regular staged copies with unique names. Reject final symbolic
-#              links and, on MSVC bootstrap Jim, other reparse points.
+#              links. MSVC bootstrap Jim also rejects reparse points along
+#              the staged path, including directory junctions.
 #              Reserve misc_ext_init.c for the generated dispatcher.
 #              Never pass maintained sources.
 # OUTPUT:      Adapted modules and a sorted dispatcher. SQLITE_AUTOEXT_LIST
@@ -86,7 +89,9 @@ proc c_token_end {text opener pos} {
     error "unterminated quoted literal"
 }
 
-# Mask comments and quoted tokens without changing offsets or line boundaries.
+# Preserve offsets. A newline inside a block comment or a spliced token
+# does not terminate a preprocessing directive. Only keep real line breaks
+# outside those tokens, including the newline that terminates a // comment.
 # Keep the one quoted header name used by the include check. The masked copy
 # is for matching only. No replacement is applied to the original C body.
 proc mask_c {text} {
@@ -101,7 +106,7 @@ proc mask_c {text} {
         if {$token eq {"sqlite3ext.h"}} {
             append masked $token
         } else {
-            append masked [regsub -all {[^\r\n]} $token " "]
+            append masked [string repeat " " [string length $token]]
         }
     }
     append masked [string range $text $from end]
@@ -323,21 +328,15 @@ proc check_staged_path {path outfile} {
         error "$path: $outfile is reserved for the dispatcher"
     }
     if {![file isfile $path]} { error "$path: expected an existing regular staged file" }
-    set parent [file normalize [file dirname $path]]
     if {[msvc_bootstrap_jim]} {
-        global staged_entries
-        set key [path_compare_form $parent]
-        if {![info exists staged_entries($key)]} {
-            set staged_entries($key) [msvc_directory $parent 1]
-        }
-        set link [expr {[lsearch -exact -nocase $staged_entries($key) $leaf] < 0}]
+        msvc_require_plain_path $path
     } else {
+        set parent [file normalize [file dirname $path]]
         set entry [path_compare_form [file join $parent $leaf]]
-        set link [expr {[file type $path] eq "link" ||
-                        $entry ne [path_compare_form [normalize_existing $path]]}]
-    }
-    if {$link} {
-        error "$path: use a regular staged copy instead of a symbolic link"
+        if {[file type $path] eq "link" ||
+            $entry ne [path_compare_form [normalize_existing $path]]} {
+            error "$path: use a regular staged copy instead of a symbolic link"
+        }
     }
     if {[file exists $outfile]} {
         file stat $path input
@@ -350,11 +349,14 @@ proc check_staged_path {path outfile} {
 
 # Validate each requested source, including retries. Queue changes only after a
 # successful inspection. An old registration cannot satisfy a missing input.
-proc prepare_module {filepath registry_var changes_var} {
+proc prepare_module {filepath registry_var changes_var {expected ""}} {
     upvar 1 $registry_var registry $changes_var changes
     set content [read_module_text $filepath]
     if {[catch {
         lassign [inspect_module $content] camel upper patched
+        if {$expected ne "" && $expected ne $upper} {
+            error "expected SQLITE_ENABLE_$expected, initializer requires SQLITE_ENABLE_$upper"
+        }
         # Accept an edit only if the result has a complete definition and a
         # second inspection finds the same registration with no further edits.
         if {$patched ne $content && [inspect_module $patched] ne [list $camel $upper $patched]} {
@@ -450,35 +452,51 @@ proc generate_dispatcher {outfile registered_modules} {
 # MAIN PIPELINE ORCHESTRATOR
 # ==============================================================================
 
-# 1. Normalize input arguments to prevent NMake list evaluation bugs
-set clean_files {}
-foreach arg $argv {
-    # Keep an existing path intact; NMake may also supply several names in one argument.
-    if {[file isfile $arg]} {
-        lappend clean_files $arg
-        continue
-    }
-    set cleaned [string map [list \u00a0 " "] $arg]
-    set cleaned [string trim $cleaned]
-    foreach item [split $cleaned " "] {
-        set item [string trim $item]
-        if {$item ne ""} {
-            lappend clean_files $item
+# NMake may supply a packed list. GCC passes literal guard and filename pairs.
+proc unpack_files {arguments} {
+    set files {}
+    foreach arg $arguments {
+        # Preserve existing filenames containing spaces.
+        if {[file isfile $arg]} {
+            lappend files $arg
+            continue
+        }
+        set cleaned [string map [list \u00a0 " "] $arg]
+        set cleaned [string trim $cleaned]
+        foreach item [split $cleaned " "] {
+            set item [string trim $item]
+            if {$item ne ""} {
+                lappend files $item
+            }
         }
     }
+    return $files
 }
 
+set expected_guards {}
+if {[lindex $argv 0] eq "--expect-guards"} {
+    if {[llength $argv] < 3 || [llength $argv] % 2 == 0} {
+        error "expected --expect-guards GUARD FILE ?GUARD FILE ...?"
+    }
+    set clean_files {}
+    foreach {guard path} [lrange $argv 1 end] {
+        if {![regexp {^[A-Z0-9_]+$} $guard]} { error "invalid guard: $guard" }
+        lappend clean_files $path
+        lappend expected_guards $guard
+    }
+} else {
+    set clean_files [unpack_files $argv]
+}
 set outfile "misc_ext_init.c"
 if {![llength $clean_files]} { error "Usage: patch_sqlite_misc_autoext.tcl FILE.c ?FILE.c ...?" }
-array set staged_entries {}
 foreach path $clean_files { check_staged_path $path $outfile }
 array set module_registry {}
 
 # Validate the complete group before installing any staged replacements.
 load_existing_registry $outfile module_registry
 set changes {}
-foreach extrasrc $clean_files {
-    prepare_module $extrasrc module_registry changes
+foreach extrasrc $clean_files expected $expected_guards {
+    prepare_module $extrasrc module_registry changes $expected
 }
 
 dict for {source change} $changes {
