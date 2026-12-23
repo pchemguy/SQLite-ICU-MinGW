@@ -186,11 +186,18 @@ def test_missing_sqlite_probe_fails_before_extraction(stage, tmp_path):
 
 
 def test_zlib_tar_failure_is_not_masked_by_rename(stage, tmp_path):
-    (tmp_path / "blocked").write_text("not a directory")
+    # Windows tar can replace a blocking file with a directory. A hard link
+    # to a missing member lists successfully but fails during extraction.
+    probe = "zlib-1.4/win32/Makefile.msc"
     with tarfile.open(tmp_path / "zlib.tar.gz", "w:gz") as archive:
-        archive.addfile(tarfile.TarInfo("zlib-1.4/win32/Makefile.msc"))
-        archive.addfile(tarfile.TarInfo("blocked/child"))
-    assert stage("ZLIB_EXTRACT").returncode != 0
+        archive.addfile(tarfile.TarInfo(probe))
+        link = tarfile.TarInfo("zlib-1.4/broken")
+        link.type = tarfile.LNKTYPE
+        link.linkname = "zlib-1.4/missing"
+        archive.addfile(link)
+    result = stage("ZLIB_EXTRACT")
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert (tmp_path / probe).is_file(), (result.stdout, result.stderr)
     assert (tmp_path / "zlib.tar.gz.part").is_file()
     assert not (tmp_path / "zlib").exists()
 

@@ -18,7 +18,8 @@
 # Copy each tree to a staging directory before replacing its destination.
 # The adjacent file_utils.tcl supplies path checks and rollback. SQLite's
 # bootstrap Jim only copies individual files, so walk directories explicitly
-# there. Full Tcl handles its own recursive copies.
+# there. MSVC Jim uses CMD directory listings for globbing, directory copies
+# and recursive cleanup. Full Tcl handles its own recursive copies.
 #
 # Usage:
 #   jimsh0 copy_here.tcl --files-to DIR FILE ?FILE ...?
@@ -161,6 +162,19 @@ if {[lindex $argv 0] eq "--files-to"} {
         }
     }
     exit 0
+}
+
+# Jim's Tcl implementations of glob and file delete -force both call readdir.
+# Replace it only in this standalone process, after the literal-file fast path.
+# Never follow a reparse point while copying or removing a directory tree.
+if {[msvc_bootstrap_jim]} {
+    proc readdir {dir} {
+        set names [msvc_directory $dir]
+        if {[llength $names] && [lsort $names] ne [lsort [msvc_directory $dir 1]]} {
+            error "cannot traverse a directory containing a reparse point: $dir"
+        }
+        return $names
+    }
 }
 
 set destinationDir [file normalize .]

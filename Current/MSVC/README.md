@@ -658,7 +658,7 @@ Keep `stage_sources.bat`, the four Tcl scripts and [`file_utils.tcl`](tool/file_
 
 Pass the initializer patcher one or more regular files staged in `tsrc`. Quote an existing filename containing spaces as a single argument. The patcher treats an argument that does not name an existing file as a space-separated list of simple filenames. It identifies a source by its staged path, so two hooks that overwrite the same path with the same initializer and guard look like a single hook running twice.
 
-The patcher rejects an empty input list, missing files, unsupported or ambiguous definitions, and conflicting registrations before installing any replacement in that invocation. Copies already staged and earlier hook calls remain in effect.
+The patcher rejects an empty input list, missing files, symbolic links in the final path component, unsupported or ambiguous definitions, and conflicting registrations before installing any replacement in that invocation. With MSVC’s bootstrap Jim, the patcher checks each parent directory once with `dir /b /a:-l` to exclude reparse points. Copies already staged and earlier hook calls remain in effect.
 
 #### Converting a loadable entry point
 
@@ -695,7 +695,11 @@ A retry is valid only when the staged path, symbol and guard all match. The patc
 2. `with_staged_file` reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation. It skips occupied names and needs no `pid` command. After the writer finishes, the helper flushes and closes the channel. For a binary copy, it compares the closed file’s size with the source size recorded before copying. A write error or size mismatch stops installation and leaves the previous file in place.
 3. A fresh file needs one rename. For an existing file, Windows Jim removes the target of a forced rename before attempting the move. The helper therefore reserves a backup such as `vec1.c.0.tmp.orig`, moves the original there, and installs the staged file without forcing the rename. Success removes the backup. Failure restores it. If restoration also fails, the error names the retained backup. Recover that file before retrying.
 
-Recovery applies to each file individually. If a later installation fails, earlier replacements remain in place. An interrupted process or concurrent writers can still require manual recovery. Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. Without `--files-to`, `copy_here.tcl` accepts paths and glob patterns, stages each file or directory in the current directory and uses the same rollback procedure. [`generate_exports.tcl`](tool/generate_exports.tcl) reads and writes streams and has no file replacement step.
+Recovery applies to each file individually. If a later installation fails, earlier replacements remain in place. An interrupted process or concurrent writers can still require manual recovery.
+
+Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. Without `--files-to`, `copy_here.tcl` accepts paths and glob patterns, stages each file or directory in the current directory and uses the same rollback procedure. MSVC’s bootstrap Jim uses CMD directory listings for wildcard expansion, directory copies and recursive cleanup to avoid truncating a search handle on x64. The standalone copier stops if a directory it enumerates contains a reparse point.
+
+[`generate_exports.tcl`](tool/generate_exports.tcl) reads and writes streams and has no file replacement step.
 
 ### How extensions enter the amalgamation
 

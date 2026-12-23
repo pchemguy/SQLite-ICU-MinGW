@@ -11,6 +11,7 @@
 # Keep the MSVC and GCC copies identical. No command-line entry point or pid
 # is required. On Windows Jim, a failed replacement restores the previous file
 # or reports the backup path if restoration fails. Each file is independent.
+# MSVC's bootstrap Jim uses CMD for directory listings and reparse checks.
 # Concurrent writers and recovery from process termination are out of scope.
 #===============================================================================
 
@@ -55,6 +56,56 @@ proc open_sibling {filename suffix pathVar} {
     # Some Jim builds report the same generic error code for an occupied
     # dangling link and a permission failure. Try another name, with a bound.
     if {[incr failures] >= 16} { error $channel }
+  }
+}
+
+# SQLite's MSVC bootstrap uses _fullpath and _stat64, which cannot identify
+# a final symlink. Its readdir also narrows _findfirst handles to long on x64.
+# MinGW Jim and full Tcl have different filesystem and exec implementations.
+proc msvc_bootstrap_jim {} {
+  return [expr {$::tcl_platform(engine) eq "Jim" && $::tcl_platform(os) eq "windows" &&
+                [info exists ::tcl_platform(bootstrap)] && $::tcl_platform(bootstrap)}]
+}
+
+# Return bare names, including hidden entries. With regularOnly, exclude all
+# reparse points. Change directory in Tcl so input names never enter CMD.
+# MSVC Jim passes exec to system() and does not capture stdout. The space in
+# the reserved output name forces Jim to quote it. Reject CMD expansions.
+proc msvc_directory {directory {regularOnly 0}} {
+  set here [pwd]
+  set fd [open_sibling [file join $here {.jim dir}] tmp listing]
+  try {
+    close $fd
+    cd $directory
+    set output $listing
+    set local [expr {[path_compare_form [pwd]] eq [path_compare_form $here]}]
+    if {$local} { set output [file tail $listing] }
+    if {[string first % $output] >= 0 || [string first ! $output] >= 0} {
+      error "cannot redirect a CMD directory listing in $here"
+    }
+    set filter [expr {$regularOnly ? "/a:-l" : "/a"}]
+    if {[catch {exec dir /-s /-p /-l /b $filter > $output} message]} {
+      error "cannot enumerate $directory: $message"
+    }
+    set names {}
+    set fd [open $listing r]
+    try {
+      while {[gets $fd name] >= 0} {
+        set name [string trimright $name "\r"]
+        if {$name in {{} . ..}} { continue }
+        if {$local && [string equal -nocase $name $output]} { continue }
+        if {[file tail $name] ne $name || [string first "\\" $name] >= 0} {
+          error "expected a bare name in the directory listing for $directory"
+        }
+        lappend names $name
+      }
+    } finally {
+      close $fd
+    }
+    return $names
+  } finally {
+    cd $here
+    file delete $listing
   }
 }
 

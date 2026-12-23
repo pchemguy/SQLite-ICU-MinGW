@@ -8,8 +8,10 @@
 #              C filenames. Keep file_utils.tcl beside the script. An existing
 #              path is one argument even if it contains spaces. A non-path
 #              argument can hold a space-separated list of simple filenames.
-# INPUT:       Regular staged copies with unique names. Reserve misc_ext_init.c
-#              for the generated dispatcher. Never pass maintained sources.
+# INPUT:       Regular staged copies with unique names. Reject final symbolic
+#              links and, on MSVC bootstrap Jim, other reparse points.
+#              Reserve misc_ext_init.c for the generated dispatcher.
+#              Never pass maintained sources.
 # OUTPUT:      Adapted modules and a sorted dispatcher. SQLITE_AUTOEXT_LIST
 #              supplies quoted, comma-terminated items for a JSON5 array.
 #
@@ -309,9 +311,9 @@ proc register_module {registry_var camel upper source} {
     set registry($camel) [list $upper $source]
 }
 
-# Jim can implement lstat as stat. Compare the normalized parent plus the
-# directory entry with the resolved path as well as inspecting the file type.
-# Refuse a final link before a replacement could change its recorded identity.
+# MSVC Jim follows links in stat and normalizes only the path spelling.
+# Check each parent once per invocation against DIR's non-reparse entries.
+# Unix Jim resolves the final link and full Tcl reports its type directly.
 proc check_staged_path {path outfile} {
     if {$::tcl_platform(platform) eq "windows"} {
         set path [string map {\\ /} $path]
@@ -322,8 +324,19 @@ proc check_staged_path {path outfile} {
     }
     if {![file isfile $path]} { error "$path: expected an existing regular staged file" }
     set parent [file normalize [file dirname $path]]
-    set entry [path_compare_form [file join $parent $leaf]]
-    if {[file type $path] eq "link" || $entry ne [path_compare_form [normalize_existing $path]]} {
+    if {[msvc_bootstrap_jim]} {
+        global staged_entries
+        set key [path_compare_form $parent]
+        if {![info exists staged_entries($key)]} {
+            set staged_entries($key) [msvc_directory $parent 1]
+        }
+        set link [expr {[lsearch -exact -nocase $staged_entries($key) $leaf] < 0}]
+    } else {
+        set entry [path_compare_form [file join $parent $leaf]]
+        set link [expr {[file type $path] eq "link" ||
+                        $entry ne [path_compare_form [normalize_existing $path]]}]
+    }
+    if {$link} {
         error "$path: use a regular staged copy instead of a symbolic link"
     }
     if {[file exists $outfile]} {
@@ -457,6 +470,7 @@ foreach arg $argv {
 
 set outfile "misc_ext_init.c"
 if {![llength $clean_files]} { error "Usage: patch_sqlite_misc_autoext.tcl FILE.c ?FILE.c ...?" }
+array set staged_entries {}
 foreach path $clean_files { check_staged_path $path $outfile }
 array set module_registry {}
 

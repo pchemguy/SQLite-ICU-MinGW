@@ -182,6 +182,65 @@ def test_copy_files_and_directories(tmp_path, run):
     assert not list(tmp_path.glob("*.tmp*"))
 
 
+def test_msvc_jim_directory_access(tmp_path, run):
+    """Exercise Windows Jim's directory checks without invoking its native reader."""
+    wrapper = tmp_path / "directory.tcl"
+    wrapper.write_text(r"""
+set tool [lindex $argv 0]
+set argv [lrange $argv 1 end]
+set argc [llength $argv]
+set ::tcl_platform(platform) windows
+set ::tcl_platform(os) windows
+set ::tcl_platform(engine) Jim
+set ::tcl_platform(bootstrap) 1
+proc readdir {args} { error "unsafe native readdir" }
+proc exec {args} {
+    if {[lindex $args 0] ne "dir" || [lindex $args end-1] ne ">"} {
+        error "unexpected command: $args"
+    }
+    # Simulate stat and normalize reporting alias.c as an ordinary file.
+    # Only a directory listing that excludes reparse points can distinguish it.
+    switch -- [file tail [pwd]] {
+        {source & headers} { set names {{nested file.h} .private} }
+        old { set names {old.h} }
+        inaccessible { error "cannot enumerate" }
+        default {
+            set names {real.c}
+            if {"/a:-l" ni $args} { lappend names alias.c }
+        }
+    }
+    set fd [open [lindex $args end] w]
+    foreach name $names { puts $fd $name }
+    close $fd
+}
+source $tool
+""")
+    data = b"int sqlite3RealInit(sqlite3 *db){return 0;}\n"
+    for name in ("real.c", "alias.c"):
+        (tmp_path / name).write_bytes(data)
+    patcher = TOOL / "patch_sqlite_misc_autoext.tcl"
+    run(wrapper, patcher, "real.c", "alias.c", error="symbolic link")
+    assert not (tmp_path / "misc_ext_init.c").exists()
+    assert (tmp_path / "alias.c").read_bytes() == data
+    run(wrapper, patcher, "real.c")
+    assert "sqlite3RealInit(db)" in (tmp_path / "misc_ext_init.c").read_text()
+
+    dest = tmp_path / "source & headers"
+    dest.mkdir()
+    (dest / "old.h").touch()
+    src = tmp_path / "input" / dest.name
+    src.mkdir(parents=True)
+    for name in ("nested file.h", ".private"):
+        (src / name).write_bytes(b"new")
+    run(wrapper, TOOL / "copy_here.tcl", "input/source & headers")
+    assert sorted(p.name for p in dest.iterdir()) == [".private", "nested file.h"]
+    assert (dest / "nested file.h").read_bytes() == b"new"
+    (tmp_path / "input/inaccessible").mkdir()
+    run(wrapper, TOOL / "copy_here.tcl", "input/inaccessible", error="cannot enumerate")
+    assert not (tmp_path / "inaccessible").exists()
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
 def test_stage_literal_files(tmp_path, run):
     """The build passes file paths and an existing target directory to the copier."""
     source = tmp_path / "source files"
