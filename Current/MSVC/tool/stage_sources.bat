@@ -10,7 +10,8 @@
 ::          the staged files. Publish the same guards and paths to OPT_XTRA and
 ::          EXTRA_SRC only on success. Preserve Jim's signed exit status.
 :: ============================================================================
-setlocal EnableExtensions DisableDelayedExpansion
+
+setlocal EnableExtensions EnableDelayedExpansion
 set "OWNER=%~1"
 set "SOURCES="
 set "MISC_EXT="

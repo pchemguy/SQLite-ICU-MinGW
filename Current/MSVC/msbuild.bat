@@ -103,10 +103,10 @@ exit /b %_EXIT_STATUS%
 :: ============================================================================
 :MSVS_LOCATIONS
 
-:: Isolate DIR defaults without localizing the subsequent vcvars activation.
 setlocal
+
 set "DIRCMD="
-set "_EXIT_STATUS=0"
+set "EXIT_STATUS=0"
 
 for %%P in (
     "%ProgramFiles%\Microsoft Visual Studio" 
@@ -117,17 +117,16 @@ for %%P in (
     for /f "usebackq delims=" %%Y in (`dir /b /ad /O:-N "%%~P" 2^>nul`) do (
         for /d %%E in ("%%~P\%%Y\*") do (
             if exist "%%~fE\%VCVARS64%" (
-               endlocal & set "_VCVARS=%%~fE\%VCVARS64%"
-               exit /b 0
+               endlocal & set "_VCVARS=%%~fE\%VCVARS64%" & exit /b 0
             )
         )
     )
 )
 
-set "_EXIT_STATUS=1"
+set "EXIT_STATUS=1"
 
-if not defined _EXIT_STATUS (set "_EXIT_STATUS=0")
-exit /b %_EXIT_STATUS%
+if not defined EXIT_STATUS (set "EXIT_STATUS=0")
+endlocal & exit /b %EXIT_STATUS%
 :: ============================================================================
 :: ============================================================================ MSVS_LOCATIONS END
 
