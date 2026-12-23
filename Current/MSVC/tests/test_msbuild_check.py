@@ -130,8 +130,9 @@ def test_vs_discovery_preserves_caller(tmp_path, dircmd):
         b'call :MSVS_LOCATIONS || exit /b 1\r\n'
         b'echo found=[%_VCVARS%]\r\necho preserved=[%DIRCMD%]\r\nexit /b 0\r\n'
         + (STOCK / "msbuild.bat").read_bytes())
+    # Match the uppercase key in os.environ so the override replaces the host path.
     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", probe.name],
-                            env=dict(os.environ, ProgramFiles=str(tmp_path), DIRCMD=dircmd),
+                            env=dict(os.environ, PROGRAMFILES=str(tmp_path), DIRCMD=dircmd),
                             cwd=tmp_path, text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stdout
     assert f"found=[{script}]" in result.stdout
