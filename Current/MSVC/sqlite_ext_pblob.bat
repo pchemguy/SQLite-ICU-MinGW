@@ -113,7 +113,10 @@ pushd "%TSRC%" || exit /b 1
 "%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" "%THIRDDIR%\FP16-master\include\fp16.h" "%THIRDDIR%\FP16-master\include\fp16"
 set "EXIT_STATUS=%ERRORLEVEL%"
 popd
-if not "%EXIT_STATUS%"=="0" echo %ERROR% Copy FP16 failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" with exit code %EXIT_STATUS%. 1>&2
+if not "%EXIT_STATUS%"=="0" (
+    echo %ERROR% Copy FP16 failed.
+    echo %ERROR% "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" with exit code %EXIT_STATUS%.
+) 1>&2
 
 :FP16_EXTRACT_EXIT
 

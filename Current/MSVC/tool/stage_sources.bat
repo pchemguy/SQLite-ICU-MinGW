@@ -22,6 +22,9 @@
 :: ============================================================================
 
 setlocal EnableExtensions EnableDelayedExpansion
+
+if "%~3"=="" goto :USAGE
+
 set "OWNER=%~1"
 set "SOURCES="
 set "MISC_EXT="
@@ -29,6 +32,7 @@ set "PAIRS="
 shift
 
 :PAIR
+
 if "%~1"=="" goto :READY
 if "%~2"=="" goto :USAGE
 set SOURCES=%SOURCES% "%~2"
@@ -41,17 +45,18 @@ shift
 goto :PAIR
 
 :USAGE
+
 echo %ERROR% "%OWNER%" requires GUARD "source" pairs. 1>&2
 exit /b 1
 
 :READY
-if not defined PAIRS goto :USAGE
+
 set "STAGE=Copy MISC_EXT"
 set "SCRIPT=copy_here.tcl"
 echo %INFO% ========== %STAGE% ===========
 "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" --files-to "%TSRC%" --owner "%OWNER%" %SOURCES%
-set "STATUS=%ERRORLEVEL%"
-if not "%STATUS%"=="0" goto :FAILED
+set "EXIT_STATUS=%ERRORLEVEL%"
+if not "%EXIT_STATUS%"=="0" goto :FAILED
 
 cd /d "%TSRC%"
 if not "%ERRORLEVEL%"=="0" (
@@ -64,18 +69,20 @@ set "SCRIPT=patch_sqlite_misc_autoext.tcl"
 echo:
 echo %INFO% ========== %STAGE% ===========
 "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" --expect-guards %PAIRS%
-set "STATUS=%ERRORLEVEL%"
-if not "%STATUS%"=="0" goto :FAILED
+set "EXIT_STATUS=%ERRORLEVEL%"
+if not "%EXIT_STATUS%"=="0" goto :FAILED
 
 set "STAGE=Bundle MISC_EXT"
 set "SCRIPT=bundle_extra_src.tcl"
 echo:
 echo %INFO% ========== %STAGE% ===========
 "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" %MISC_EXT%
-set "STATUS=%ERRORLEVEL%"
-if not "%STATUS%"=="0" goto :FAILED
+set "EXIT_STATUS=%ERRORLEVEL%"
+if not "%EXIT_STATUS%"=="0" goto :FAILED
+
 endlocal & set "OPT_XTRA=%OPT_XTRA%" & set "EXTRA_SRC=%EXTRA_SRC%" & exit /b 0
 
 :FAILED
-echo %ERROR% %STAGE% failed. "%OWNER%" ran "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" with exit code %STATUS%. 1>&2
-exit /b %STATUS%
+
+echo %ERROR% %STAGE% failed. "%OWNER%" ran "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" with exit code %EXIT_STATUS%. 1>&2
+exit /b %EXIT_STATUS%
