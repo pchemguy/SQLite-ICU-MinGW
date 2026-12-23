@@ -822,7 +822,7 @@ For an example of adapting this workflow to another extension, see [SQLiteExtens
 
 ### Add an independently compiled extension
 
-Suppose `alpha.c` sits beside the driver, includes `sqlite3.h`, and defines `int sqlite3AlphaInit(sqlite3 *db)`. Add `sqlite_ext_alpha.bat` beside it and `tool\alpha.msc` under the tool directory. No central list or driver change is needed. The [native fixture](tests/test_vec1.py) supplies a complete `alpha.c`.
+Suppose `alpha.c` sits beside the driver, includes `sqlite3.h`, and defines `int sqlite3AlphaInit(sqlite3 *db)`. Add `sqlite_ext_alpha.bat` beside it and `tool\alpha.msc` under the tool directory. No central list or driver change is needed. The [native fixture](tests/test_vec1_slow.py) supplies a complete `alpha.c`.
 
 ```bat
 @echo off
@@ -915,6 +915,8 @@ Run the suite from this directory in an MSVC developer prompt with Python and py
 python -m pytest tests
 ```
 
+From `tests`, run `pytest --ignore=test_vec1_slow.py` to keep the Vec1 smoke checks and omit only the four full SQLite builds. Plain `pytest` collects both files.
+
 | What you want to verify | How to check it |
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks, and project-hook selection. No test in this suite substitutes for building and loading your target DLL. |
@@ -923,8 +925,8 @@ python -m pytest tests
 | Initializer conversion | `python -m pytest -q -rs tests/test_autoext.py` checks that comments and registration calls following `(void)pzErrMsg;` survive on the same line or the next line. It also covers definition matching, wrapper arguments, repeated inputs, reserved paths and rejection of invalid or conflicting groups before installation. It uses bootstrap Jim when available or falls back to `tclsh`. |
 | Tcl staging and recovery | `python -m pytest -q -rs tests/test_file_utils.py tests/test_vec1.py -k "not native"` uses `out\build\jimsh0.exe` when available. Otherwise, it uses `tclsh` on `PATH`. It covers backslash aliases, missing `pid`, occupied siblings, failed writes and renames, short copies, deep include cycles, retained backups, and standalone copy and replacement tools. |
 | Export parsing | `python -m pytest -q -rs tests/test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists and an injected final flush failure using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
-| Native Vec1 command | Run `python -m pytest -q -rs tests/test_vec1.py` in initialized x86 and x64 prompts. |
-| Native Vec1 prerequisites | [test_vec1.py](tests/test_vec1.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Use a space-free temporary directory. Each configuration has a fresh build base. Native cases skip without the toolchain or ZIP. |
+| Native Vec1 command | Run `python -m pytest -q -rs tests/test_vec1_slow.py` in initialized x86 and x64 prompts. |
+| Native Vec1 prerequisites | [test_vec1_slow.py](tests/test_vec1_slow.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Use a space-free temporary directory. Each configuration has a fresh build base. Native cases skip without the toolchain or ZIP. |
 | Native Vec1 coverage | Cases cover dual Vec1 with `alpha`, scalar Vec1 alone, disabled Vec1, and `alpha` with the Vec1 hook and fragment removed. Tests check the selected object files, CLI queries, archive symbols, the generated `sqlite3.def`, and two connections per static or import-library client. Both `alpha` cases also check that the archive retains an object inherited through `TLIBS`. [Inspect the final SQLite DLL separately](#verify-vec1) with `dumpbin /exports`. |
 | Native export smoke test | `python -m pytest -q -rs tests/test_exports.py -k native` compiles a small C fixture, runs the actual batch export stage, checks stale-file and failure handling, builds a fixture DLL and import library, inspects that DLL with `dumpbin /exports`, and runs a client. Run separately in initialized x86 and x64 MSVC prompts. The fixture is not a full SQLite build. The test skips when the required tools are unavailable. |
 | Per-connection SQL registration | Run the [post-build checks](#post-build-registration-checks) in the packaged shell or through the target Python interpreter. Use the target library for `ext/misc` absence checks. |
