@@ -1,5 +1,6 @@
 """Portable file staging checks with SQLite's bootstrap Jim or Tcl 8.6."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,8 +19,8 @@ def run(tmp_path):
     if not tcl:
         pytest.skip("requires jimsh0.exe or tclsh")
 
-    def invoke(script, *args, error=None):
-        result = subprocess.run([tcl, TOOL / script, *args], cwd=tmp_path,
+    def invoke(script, *args, error=None, cwd=tmp_path):
+        result = subprocess.run([tcl, TOOL / script, *args], cwd=cwd,
                                 text=True, capture_output=True, timeout=15)
         if error is None:
             assert result.returncode == 0, result.stderr
@@ -113,7 +114,8 @@ def test_dispatcher_rollback(tmp_path, run):
     module = tmp_path / "plugin.c"
     module.write_text("int sqlite3PluginInit(sqlite3 *db){return 0;}\n")
     dispatcher = tmp_path / "misc_ext_init.c"
-    dispatcher.write_bytes(b"/* previous dispatcher */\n")
+    previous = b"#ifdef SQLITE_ENABLE_PRIOR\nint sqlite3PriorInit(sqlite3*);\n#endif\n"
+    dispatcher.write_bytes(previous)
     wrapper = tmp_path / "dispatcher.tcl"
     wrapper.write_text("""
 set patcher [lindex $argv 0]
@@ -125,12 +127,13 @@ proc file {op args} {
     if {$op eq "rename" && [lindex $args 0] eq "misc_ext_init.c.0.tmp"} {
         error "dispatcher install failed"
     }
-    return [native_file $op {*}$args]
+    # Preserve the caller's variable scope for file stat PATH ARRAY.
+    return [uplevel 1 [list native_file $op {*}$args]]
 }
 source $patcher
 """)
     run(wrapper, TOOL / "patch_sqlite_misc_autoext.tcl", error="dispatcher install failed")
-    assert dispatcher.read_bytes() == b"/* previous dispatcher */\n"
+    assert dispatcher.read_bytes() == previous
     assert not list(tmp_path.glob("*.tmp*"))
     run("patch_sqlite_misc_autoext.tcl", module)
     generated = dispatcher.read_text()
@@ -150,6 +153,20 @@ def test_replace_preserves_unrelated_temp(tmp_path, run):
     assert occupied.read_bytes() == b"keep"
 
 
+def test_deep_include_graph(tmp_path, run):
+    """Exceed bootstrap Jim's call limit with short paths in a single directory."""
+    last = 1050
+    for n in range(last):
+        (tmp_path / f"{n}.h").write_bytes(f'#include "{n + 1}.h"\n'.encode())
+    leaf = tmp_path / f"{last}.h"
+    leaf.write_bytes(b'#include "1048.h"\n')
+    # Check that both discovery and ordering reach the cycle before any writes.
+    run("bundle_extra_src.tcl", "0.h",
+        error="local include cycle detected: 1048.h -> 1049.h -> 1050.h -> 1048.h")
+    assert (tmp_path / "0.h").read_bytes() == b'#include "1.h"\n'
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
 def test_copy_files_and_directories(tmp_path, run):
     src = tmp_path / "source"
     (src / "include").mkdir(parents=True)
@@ -167,7 +184,234 @@ def test_copy_files_and_directories(tmp_path, run):
     assert not list(tmp_path.glob("*.tmp*"))
 
 
-def test_failed_copy_keeps_destination(tmp_path, run):
+@pytest.fixture
+def simulated_jim(tmp_path):
+    """Model CMD hiding reparse entries even when Jim sees ordinary paths."""
+    wrapper = tmp_path / "directory.tcl"
+    wrapper.write_text(r"""
+set tool [lindex $argv 0]
+set argv [lrange $argv 1 end]
+set argc [llength $argv]
+set ::tcl_platform(platform) windows
+set ::tcl_platform(os) windows
+set ::tcl_platform(engine) Jim
+set ::tcl_platform(bootstrap) 1
+set ::base [pwd]
+proc readdir {args} { error "unsafe native readdir" }
+proc exec {args} {
+    if {"dir" ni $args || "/b" ni $args || [lindex $args end-1] ne ">"} {
+        error "unexpected command: $args"
+    }
+    # Simulate stat and normalize reporting alias.c as an ordinary file.
+    # Only a directory listing that excludes reparse points can distinguish it.
+    if {[pwd] eq [file dirname $::base]} {
+        set names [list [file tail $::base]]
+    } else {
+        switch -- [file tail [pwd]] {
+            vec1 { set names [list [string map {/ \\} "[string toupper [pwd]]/out"]] }
+            out { set names {{.\build}} }
+            build {
+                set names [list "[pwd]/nested/tsrc" "[file dirname [pwd]]/other/tsrc"]
+                if {![file exists omit]} { lappend names "[pwd]/tsrc" }
+            }
+            misc { set names {csv.c} }
+            tsrc {
+                # DIR with no matches fails. The reserved listing must be local.
+                set listing [file tail [lindex $args end]]
+                if {![file exists $listing]} { error "empty output directory" }
+                set names [list $listing]
+            }
+            {source & headers} {
+                if {[file exists old.h]} { set names {old.h} } else { set names {{nested file.h} .private} }
+            }
+            input { set names {{source & headers} inaccessible malformed include} }
+            malformed { set names {{nested\child.h}} }
+            include { set names {nested} }
+            nested {
+                set names {old.h}
+                if {"/a:-l" ni $args} { lappend names via }
+            }
+            old { set names {old.h} }
+            inaccessible { error "cannot enumerate" }
+            via { error "followed a reparse point" }
+            default {
+                set names {real.c input include {source & headers} demo.c upstream.c}
+                if {"/a:-l" ni $args} { lappend names alias.c via }
+            }
+        }
+    }
+    set fd [open [lindex $args end] w]
+    foreach name $names { puts $fd $name }
+    close $fd
+}
+source $tool
+""")
+    return wrapper
+
+
+def test_msvc_jim_directory_access(tmp_path, run, simulated_jim):
+    """Exercise Windows Jim's directory checks without invoking its native reader."""
+    wrapper = simulated_jim
+    data = b"int sqlite3RealInit(sqlite3 *db){return 0;}\n"
+    for name in ("real.c", "alias.c"):
+        (tmp_path / name).write_bytes(data)
+    patcher = TOOL / "patch_sqlite_misc_autoext.tcl"
+    run(wrapper, patcher, "real.c", "alias.c", error="symbolic link")
+    assert not (tmp_path / "misc_ext_init.c").exists()
+    assert (tmp_path / "alias.c").read_bytes() == data
+    run(wrapper, patcher, "real.c")
+    assert "sqlite3RealInit(db)" in (tmp_path / "misc_ext_init.c").read_text()
+
+    dest = tmp_path / "source & headers"
+    dest.mkdir()
+    (dest / "old.h").touch()
+    src = tmp_path / "input" / dest.name
+    src.mkdir(parents=True)
+    for name in ("nested file.h", ".private"):
+        (src / name).write_bytes(b"new")
+    run(wrapper, TOOL / "copy_here.tcl", "input/source & headers")
+    assert sorted(p.name for p in dest.iterdir()) == [".private", "nested file.h"]
+    assert (dest / "nested file.h").read_bytes() == b"new"
+    (tmp_path / "input/inaccessible").mkdir()
+    run(wrapper, TOOL / "copy_here.tcl", "input/inaccessible", error="cannot enumerate")
+    assert not (tmp_path / "inaccessible").exists()
+    (tmp_path / "input/malformed").mkdir()
+    run(wrapper, TOOL / "copy_here.tcl", "input/malformed", error="unexpected directory entry")
+    assert not (tmp_path / "malformed").exists()
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_msvc_jim_stock_copy_paths(tmp_path, run, simulated_jim):
+    """Check the ext/misc -> out/build/tsrc path against qualified CMD rows."""
+    source = tmp_path / "vec1/out/sqlite/ext/misc"
+    source.mkdir(parents=True)
+    dest = tmp_path / "vec1/out/build/tsrc"
+    dest.mkdir(parents=True)
+    (source / "csv.c").write_bytes(b"original")
+    args = (simulated_jim, TOOL / "copy_here.tcl", "--files-to", dest, "--owner", "ext/misc", "csv.c")
+    run(*args, cwd=source)
+    assert (dest / "csv.c").read_bytes() == b"original"
+    assert (dest / ".extension-owners").is_file()
+
+    # With the direct entry missing, neither of the other two matches counts.
+    (dest / "csv.c").write_bytes(b"keep")
+    (dest.parent / "omit").touch()
+    run(*args, cwd=source, error="reparse point")
+    assert (dest / "csv.c").read_bytes() == b"keep"
+    assert not list(tmp_path.rglob(".jim dir.*"))
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["modeled", "ntfs"])
+def test_reparse_ancestors(tmp_path, run, simulated_jim, native):
+    """Refuse a junction before any stage can change files through it."""
+    if native and (os.name != "nt" or not (BASE / "out/build/jimsh0.exe").is_file()):
+        pytest.skip("requires Windows and MSVC bootstrap Jim")
+    front = [] if native else [simulated_jim]
+
+    def junction(path):
+        if not native:
+            path.mkdir()
+            return path
+        target = tmp_path / ("external-" + path.parent.name)
+        target.mkdir()
+        subprocess.run([os.environ["COMSPEC"], "/d", "/c", "mklink", "/J",
+                        path.relative_to(tmp_path), target.name], cwd=tmp_path,
+                       check=True, capture_output=True, timeout=10)
+        return target
+
+    via = tmp_path / "via"
+    external = junction(via)
+    (external / "inner").mkdir()
+    header = external / "inner/sub.h"
+    original = b'#include "sqlite3.h"\n'
+    header.write_bytes(original)
+    demo = tmp_path / "demo.c"
+    demo.write_bytes(b'#include "via/inner/sub.h"\n')
+    (tmp_path / "upstream.c").write_bytes(b"check paths before parsing")
+    for tool, args in [
+        ("bundle_extra_src.tcl", ["demo.c"]),
+        ("patch_sqlite_vec1.tcl", ["upstream.c", "via/inner/vec1.c"]),
+        ("copy_here.tcl", ["--files-to", "via/inner", "demo.c"]),
+        ("copy_here.tcl", ["via/inner"]),
+    ]:
+        run(*front, TOOL / tool, *args, error="reparse point")
+    assert header.read_bytes() == original and list(header.parent.iterdir()) == [header]
+    assert demo.read_bytes() == b'#include "via/inner/sub.h"\n'
+    assert not (tmp_path / "inner").exists()
+
+    src = tmp_path / "input/include"
+    src.mkdir(parents=True)
+    (src / "new.h").touch()
+    old = tmp_path / "include/nested"
+    old.mkdir(parents=True)
+    (old / "old.h").write_bytes(b"keep")
+    other = junction(old / "via")
+    (other / "protected.h").write_bytes(b"protected")
+    run(*front, TOOL / "copy_here.tcl", "input/include", error="reparse point")
+    assert (old / "old.h").read_bytes() == b"keep"
+    assert (other / "protected.h").read_bytes() == b"protected"
+    assert not (tmp_path / "include/new.h").exists()
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_copy_retry_after_cleanup_error(tmp_path, run):
+    """An installed tree and a retained backup must both survive a cleanup failure."""
+    wrapper = tmp_path / "fail-cleanup.tcl"
+    wrapper.write_text(r"""
+set tool [lindex $argv 0]
+set argv [list source/include]
+rename file original_file
+proc file {op args} {
+    if {$op eq "delete" && [string match "*/old" [lindex $args end]]} {
+        error "injected cleanup failure"
+    }
+    return [uplevel 1 [list original_file $op {*}$args]]
+}
+source $tool
+""")
+    source = tmp_path / "source/include"
+    source.mkdir(parents=True)
+    (source / "new.h").write_bytes(b"one")
+    dest = tmp_path / "include"
+    dest.mkdir()
+    (dest / "old.h").write_bytes(b"keep")
+    run(wrapper, TOOL / "copy_here.tcl", error="include.0.tmp.dir/old")
+    assert (dest / "new.h").read_bytes() == b"one"
+    backup = tmp_path / "include.0.tmp.dir/old/old.h"
+    assert backup.read_bytes() == b"keep"
+    (source / "new.h").write_bytes(b"two")
+    run("copy_here.tcl", "source/include")
+    assert (dest / "new.h").read_bytes() == b"two"
+    assert backup.read_bytes() == b"keep"
+    assert list(tmp_path.glob("*.tmp*")) == [backup.parents[1]]
+
+
+def test_stage_literal_files(tmp_path, run):
+    """The build passes file paths and an existing target directory to the copier."""
+    source = tmp_path / "source files"
+    source.mkdir()
+    dest = tmp_path / "target files"
+    dest.mkdir()
+    for name, data in (("empty.c", b""), ("exact.c", b"x" * 65536),
+                       ("multi [1].c", bytes(range(256)) * 777)):
+        (source / name).write_bytes(data)
+        (dest / name).write_bytes(b"old")
+    run("copy_here.tcl", "--files-to", dest, *sorted(source.iterdir()))
+    for path in source.iterdir():
+        assert (dest / path.name).read_bytes() == path.read_bytes()
+    run("copy_here.tcl", "--files-to", dest, source, error="regular file")
+    (source / "later.c").write_bytes(b"later")
+    run("copy_here.tcl", "--files-to", dest, "source files/*.c", source / "later.c",
+        error="regular file")
+    assert not (dest / "later.c").exists()
+    run("copy_here.tcl", "--files-to", "missing", source / "exact.c", error="directory")
+    assert not (tmp_path / "missing").exists()
+    assert not list(dest.glob("*.tmp*"))
+
+
+@pytest.mark.parametrize("mode", ["standalone", "build"])
+@pytest.mark.parametrize("failure", ["flush", "short"])
+def test_failed_copy_keeps_destination(tmp_path, run, mode, failure):
     src = tmp_path / "source"
     src.mkdir()
     (src / "demo.c").write_bytes(b"new")
@@ -176,14 +420,79 @@ def test_failed_copy_keeps_destination(tmp_path, run):
     wrapper = tmp_path / "fail-copy.tcl"
     wrapper.write_text("""
 set tool [lindex $argv 0]
-set argv [list source/demo.c]
-rename file native_file
-proc file {op args} {
-    if {$op eq "copy"} {error "injected copy failure"}
-    return [native_file $op {*}$args]
+set failure [lindex $argv 1]
+set argv [lrange $argv 2 end]
+set argc [llength $argv]
+rename flush real_flush
+proc flush {channel} {
+    if {$::failure eq "flush"} { error "injected copy failure" }
+    real_flush $channel
+}
+rename puts real_puts
+proc puts {args} {
+    if {$::failure eq "short" && [lindex $args end] eq "new"} {
+        set args [lreplace $args end end ne]
+    }
+    real_puts {*}$args
 }
 source $tool
 """)
-    run(wrapper, TOOL / "copy_here.tcl", error="injected copy failure")
+    options = ["--files-to", "."] if mode == "build" else []
+    message = "injected copy failure" if failure == "flush" else "size mismatch"
+    run(wrapper, TOOL / "copy_here.tcl", failure, *options, "source/demo.c", error=message)
     assert target.read_bytes() == b"old"
     assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_staging_ownership_precedes_replacement(tmp_path, run):
+    """A group reserves only free names. A retry must be from the same owner."""
+    src = tmp_path / "source"
+    src.mkdir()
+    dest = tmp_path / "tsrc"
+    dest.mkdir()
+    (dest / "main.c").write_text("core")
+    for name in ("demo.c", "main.c", "misc_ext_init.c"):
+        (src / name).write_text("incoming")
+    args = ("copy_here.tcl", "--files-to", dest, "--owner")
+    run(*args, "one", src / "demo.c", src / "main.c", error="owned by SQLite")
+    assert (dest / "main.c").read_text() == "core"
+    assert not (dest / "demo.c").exists()
+    run(*args, "one", src / "misc_ext_init.c", error="reserved")
+    run(*args, "one", src / "demo.c")
+    (src / "demo.c").write_text("new")
+    run(*args, "another", src / "demo.c", error="conflicting staged source owner")
+    assert (dest / "demo.c").read_text() == "incoming"
+    run(*args, "one", src / "demo.c")
+    assert (dest / "demo.c").read_text() == "new"
+
+
+def test_staging_case_folded_collision(tmp_path, run):
+    """Case variants cannot reserve two different inputs on a Windows target."""
+    wrapper = tmp_path / "windows.tcl"
+    wrapper.write_text("""
+set script [lindex $argv 0]
+set argv [lrange $argv 1 end]
+set ::tcl_platform(platform) windows
+source $script
+""")
+    src = tmp_path / "source"
+    src.mkdir()
+    dest = tmp_path / "tsrc"
+    dest.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (src / "one.c").touch()
+    (other / "ONE.c").touch()
+    run(wrapper, TOOL / "copy_here.tcl", "--files-to", dest, "--owner", "group",
+        src / "one.c", other / "ONE.c", error="conflicting staged source owner")
+    assert not list(dest.iterdir())
+
+
+def test_msvc_jim_rejects_dispatcher_reparse(tmp_path, run, simulated_jim):
+    """The modeled plain directory listing deliberately omits the registry."""
+    registry = tmp_path / "misc_ext_init.c"
+    original = "#ifdef SQLITE_ENABLE_OLD\nint sqlite3OldInit(sqlite3*);\n#endif\n"
+    registry.write_text(original)
+    (tmp_path / "real.c").write_text("int sqlite3RealInit(sqlite3 *db){return 0;}\n")
+    run(simulated_jim, TOOL / "patch_sqlite_misc_autoext.tcl", "real.c", error="reparse point")
+    assert registry.read_text() == original

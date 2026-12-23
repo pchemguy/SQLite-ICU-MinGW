@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -87,6 +88,23 @@ def test_missing_core_export_fails(tclsh, data):
     assert b"sqlite3_open" in result.stderr
 
 
+def test_final_export_flush_is_checked(tclsh, tmp_path):
+    """Jim can otherwise discard a final write error during channel teardown."""
+    wrapper = tmp_path / "flush.tcl"
+    wrapper.write_text("""
+rename flush real_flush
+proc flush {channel} {
+    if {$channel eq "stdout"} { error "injected DEF flush failure" }
+    real_flush $channel
+}
+source [lindex $argv 0]
+""")
+    result = subprocess.run([tclsh, wrapper, PARSER], input=b"1 sqlite3_open\n",
+                            capture_output=True, timeout=15)
+    assert result.returncode != 0
+    assert b"injected DEF flush failure" in result.stderr
+
+
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows MSVC")
 def test_native_exports(tclsh, tmp_path):
     arch = os.environ.get("VSCMD_ARG_TGT_ARCH", "").lower()
@@ -155,6 +173,16 @@ def test_native_exports(tclsh, tmp_path):
     cmd("client.exe")
 
     previous = definition.read_bytes()
+    # A silent filter that writes a partial list must never replace the DEF.
+    (tmp_path / "generate_exports.tcl").write_text(
+        "print('EXPORTS')\nraise SystemExit(-1073741571)\n"
+    )
+    env.update(TCLSH_CMD=sys.executable, TOOLDIR=str(tmp_path))
+    failed = cmd("stage.bat", check=False)
+    assert failed.returncode & 0xffffffff == 0xc00000fd
+    assert b"generate_exports.tcl" in failed.stderr and b"-1073741571" in failed.stderr
+    assert definition.read_bytes() == previous
+    env.update(TCLSH_CMD=tclsh, TOOLDIR=str(PARSER.parent))
     build_archive(custom)
     assert cmd("stage.bat", check=False).returncode != 0
     assert definition.read_bytes() == previous

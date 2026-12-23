@@ -21,7 +21,8 @@ if "%SQLITE_ENABLE_REGEXPMATCHES%"=="0" (
 )
 
 call :REGEXPMATCHES_DOWNLOAD    || exit /b !ERRORLEVEL!
-call :EXTRA_SRC_THIRD           || exit /b !ERRORLEVEL!
+call :EXTRA_SRC_THIRD
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %WARN% Completed SQLite RegexpMatches preparation.
@@ -68,32 +69,9 @@ endlocal & exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-set OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_REGEXPMATCHES
-
-set SOURCES=^
-    "%CACHEDIR%\SQLiteRegexpMatches\src\regexpmatches.c"
-
-set MISC_EXT=^
-    "regexpmatches.c"
-
-echo %INFO% ========== Copy MISC_EXT ===========
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %SOURCES% "%TSRC%" || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Patch MISC_EXT ===========
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Bundle MISC_EXT ===========
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-
-set EXTRA_SRC=%EXTRA_SRC% ^
-    ""%TSRC%\regexpmatches.c""
+:: The same pair selects the compiler guard and verifies the staged initializer.
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" REGEXPMATCHES "%CACHEDIR%\SQLiteRegexpMatches\src\regexpmatches.c"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~

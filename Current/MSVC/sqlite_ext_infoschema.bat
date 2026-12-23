@@ -21,7 +21,8 @@ if "%SQLITE_ENABLE_INFOSCHEMA%"=="0" (
 )
 
 call :INFOSCHEMA_DOWNLOAD || exit /b !ERRORLEVEL!
-call :EXTRA_SRC_THIRD     || exit /b !ERRORLEVEL!
+call :EXTRA_SRC_THIRD
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %WARN% Completed SQLite Info Schema preparation.
@@ -72,34 +73,10 @@ endlocal & exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_INFOSCHEMA"
-
+:: The same pair selects the compiler guard and verifies the staged initializer.
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" INFOSCHEMA "%CACHEDIR%\SQLiteInfoSchema\src\infoschema.c"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 if "%SQLITE_ENABLE_ENVIRON%"=="1" (set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ENVIRON")
-
-set SOURCES=^
-    "%CACHEDIR%\SQLiteInfoSchema\src\infoschema.c"
-
-set MISC_EXT=^
-    "infoschema.c"
-
-echo %INFO% ========== Copy MISC_EXT ===========
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %SOURCES% "%TSRC%" || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Patch MISC_EXT ===========
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Bundle MISC_EXT ===========
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-
-set EXTRA_SRC=%EXTRA_SRC% ^
-    ""%TSRC%\infoschema.c""
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~

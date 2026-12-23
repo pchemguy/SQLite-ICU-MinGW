@@ -186,11 +186,49 @@ with_staged_file demo.c out {
     assert list(tmp_path.glob("*.tmp*")) == [dangling]
 
 
+def test_bundle_shared_headers_and_cycle(tmp_path):
+    """Scan in source order, reject late cycles and install dependencies once."""
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    files = {
+        "main.c": '#include "first.h"\n#include "second.h"\n',
+        "first.h": '#include "shared.h"\n',
+        "second.h": '#include "shared.h"\n',
+        "shared.h": '#include "sqlite3.h"\n#define SHARED 1\n',
+        "last.c": '#include "loop.h"\n',
+        "loop.h": '#include "last.c"\n',
+    }
+    for name, body in files.items():
+        (tmp_path / name).write_text(body)
+
+    def bundle():
+        return subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", "main.c", "last.c"],
+                              cwd=tmp_path, text=True, capture_output=True, timeout=15,
+                              env=dict(os.environ, BUNDLE_EXTRA_SRC_TRACE="1"))
+
+    result = bundle()
+    assert result.returncode != 0
+    assert "last.c -> loop.h -> last.c" in result.stderr
+    assert all((tmp_path / name).read_text() == body for name, body in files.items())
+    (tmp_path / "loop.h").write_text('#include "shared.h"\n')
+    result = bundle()
+    assert result.returncode == 0, result.stderr
+    scans = [line for line in result.stderr.splitlines() if line.startswith("scan ")]
+    assert scans == ["scan main.c", "scan first.h", "scan shared.h", "scan second.h",
+                     "scan last.c", "scan loop.h"]
+    assert result.stdout.splitlines()[:-1] == [
+        "patched shared.h", "patched first.h", "patched second.h", "patched main.c",
+        "patched loop.h", "patched last.c",
+    ]
+    assert (tmp_path / "main.c").read_text().count("#define SHARED 1") == 2
+
+
 def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     """Generate a toolchain-neutral dispatcher for both argument formats."""
-    tclsh = shutil.which("tclsh")
+    tclsh = shutil.which("tclsh") or shutil.which("jimsh")
     if not tclsh:
-        pytest.skip("requires tclsh")
+        pytest.skip("requires tclsh or jimsh")
     for name, module in [("two words.c", "Demo"), ("one.c", "One"), ("other.c", "Other")]:
         (tmp_path / name).write_text(f"int sqlite3{module}Init(sqlite3 *db){{return 0;}}\n")
     subprocess.run([tclsh, BASE / "tool/patch_sqlite_misc_autoext.tcl", "two words.c", "one.c other.c"],
@@ -202,6 +240,31 @@ def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     assert "nmake" not in header.lower()
     for module in ("Demo", "One", "Other"):
         assert f"rc = sqlite3{module}Init(db);" in dispatcher
+
+
+@pytest.mark.parametrize("separate", [False, True])
+@pytest.mark.parametrize(("earlier", "later", "key"), [
+    ("Extension", "Extension", "sqlite3ExtensionInit"),
+    ("FooBar", "Foo_Bar", "SQLITE_ENABLE_FOO_BAR"),
+])
+def test_dispatcher_rejects_conflicting_sources(tmp_path, separate, earlier, later, key):
+    """Guard against collisions across directories, packed lists and successive hooks."""
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    cmd = [tcl, BASE / "tool/patch_sqlite_misc_autoext.tcl"]
+    for folder, stem in (("a", earlier), ("b", later)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "plugin.c").write_text(
+            f"int sqlite3{stem}Init(sqlite3 *db){{return 0;}}\n")
+    if separate:
+        subprocess.run([*cmd, "a/plugin.c"], cwd=tmp_path, check=True)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.c")}
+    files = "b/plugin.c" if separate else "a/plugin.c b/plugin.c"
+    result = subprocess.run([*cmd, files], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert all(s in result.stderr for s in ("a/plugin.c", "b/plugin.c", key)), result.stderr
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.c")} == before
 
 
 @pytest.mark.parametrize(("manager", "packages"), [
@@ -252,6 +315,205 @@ def test_invalid_configuration_precedes_download(tmp_path, arguments, settings, 
     result = subprocess.run([BASE / "sqlite_build.sh", *arguments], env=env, capture_output=True, text=True)
     assert result.returncode and reason in result.stderr
     assert not (root / "cache").exists()
+
+
+@pytest.mark.parametrize(("hook", "reason"), [
+    ('add_source "$base/misc_ext_init.c" DEMO', "reserved"),
+    ('separate_names+=(misc_ext_init.c)', "reserved"),
+    ('separate_names+=(./misc_ext_init.c)', "reserved"),
+    ('add_source "$base/a.c" A\nseparate_names+=(a.c)', "Duplicate staged basename"),
+])
+def test_dispatcher_names_checked_before_staging(tmp_path, hook, reason):
+    """A colliding hook must not overwrite a source or remove a previous dispatcher."""
+    driver = tmp_path / "sqlite_build.sh"
+    shutil.copy2(BASE / driver.name, driver)
+    shutil.copytree(BASE / "tool", tmp_path / "tool")
+    (tmp_path / "sqlite_ext_demo.sh").write_text(hook + "\n")
+    root = tmp_path / "out"
+    staged = root / "build/tsrc/misc_ext_init.c"
+    staged.parent.mkdir(parents=True)
+    (root / ".sqlite-gcc-root").touch()
+    staged.write_text("keep\n")
+    result = subprocess.run([driver, "--preset", "bare"], capture_output=True, text=True,
+                            env=dict(os.environ, OUT_DIR=str(root), USE_EXTRAS="1"))
+    assert result.returncode and reason in result.stderr, result
+    assert staged.read_text() == "keep\n" and not (root / "cache").exists()
+
+
+@pytest.mark.parametrize("link", ["hardlink", "symlink"])
+def test_staging_preserves_aliased_dispatcher(tmp_path, link):
+    """Catch aliases before copying and after a hook supplies its own file."""
+    staged = tmp_path / "tsrc"
+    staged.mkdir()
+    dispatcher = staged / "misc_ext_init.c"
+    dispatcher.write_text("keep\n")
+    original = tmp_path / "demo.c"
+    original.write_text("new\n")
+    alias = staged / original.name
+    if link == "hardlink":
+        os.link(dispatcher, alias)
+    else:
+        alias.symlink_to(dispatcher.name)
+    for step in ("copy_extension_sources", "generate_extension_dispatcher"):
+        result = shell(r'''
+source "$1" --help
+tsrc=$2
+sources=("$3")
+names=(demo.c)
+"$4"
+''', BASE / "sqlite_build.sh", staged, original, step)
+        assert result.returncode and "regular staged copy" in result.stderr, result
+        assert dispatcher.read_text() == "keep\n" and alias.samefile(dispatcher)
+
+
+@pytest.mark.parametrize("target", ["other-input", "unrelated", "staged", "failed-copy"])
+def test_copy_replaces_hard_links_without_writing_through_them(tmp_path, target):
+    staged = tmp_path / "tsrc"
+    staged.mkdir()
+    one, two = tmp_path / "one.c", tmp_path / "two.c"
+    one.write_bytes(b"one")
+    two.write_bytes(b"two")
+    original = two if target == "other-input" else tmp_path / "original"
+    if original != two:
+        original.write_bytes(b"keep")
+    os.link(original, staged / one.name)
+    if target == "staged":
+        os.link(original, staged / two.name)
+    if target == "failed-copy":
+        two.unlink()
+    result = shell(r'''
+source "$1" --help
+tsrc=$2
+sources=("$3" "$4")
+names=(one.c two.c)
+copy_extension_sources
+''', BASE / "sqlite_build.sh", staged, one, two)
+    assert original.read_bytes() == (b"two" if original == two else b"keep")
+    assert not list(staged.glob(".sources.*"))
+    if target == "failed-copy":
+        assert result.returncode and (staged / one.name).samefile(original)
+    else:
+        assert result.returncode == 0, result.stderr
+        assert (staged / one.name).read_bytes() == b"one"
+        assert (staged / two.name).read_bytes() == b"two"
+        assert not (staged / one.name).samefile(original)
+        assert not (staged / two.name).samefile(staged / one.name)
+
+
+def test_static_callback_cannot_overwrite_linked_source(tmp_path):
+    staged = tmp_path / "tsrc"
+    staged.mkdir()
+    source = tmp_path / "original.c"
+    source.write_bytes(b"keep")
+    os.link(source, staged / "static.c")
+    result = shell(r'''
+source "$1" --help
+tsrc=$2
+separate_names=(static.c)
+copy_extension_sources
+''', BASE / "sqlite_build.sh", staged)
+    assert result.returncode and "separate regular staged copy" in result.stderr
+    assert source.read_bytes() == b"keep" and source.samefile(staged / "static.c")
+
+
+@pytest.mark.parametrize(("guards", "error"), [
+    ("ALPHA ALPHA GAMMA", "Duplicate extension guard"),
+    ("BETA ALPHA GAMMA", "alpha.c"),
+    ("ALPHA GAMMA BETA", "beta.c"),
+    ("ALPHA BETA", "guard count"),
+    ("ALPHA BETA GAMMA", None),
+])
+def test_dispatcher_checks_each_hook_guard(tmp_path, guards, error):
+    """A static hook can register between two amalgamated sources."""
+    tcl = shutil.which("jimsh") or shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires jimsh or tclsh")
+    for name in ("alpha", "beta", "gamma"):
+        (tmp_path / f"{name}.c").write_text(
+            f"int sqlite3{name.title()}Init(sqlite3 *db){{return 0;}}\n")
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+tsrc=$2
+tcl=$3
+source "$base/tool/sources.sh"
+add_source alpha.c "$4"
+macros+=("$5")
+separate_names+=(beta.c)
+add_source gamma.c "${6:-GAMMA}"
+if (( $# == 5 )); then unset 'macros[2]'; fi
+validate_extension_names
+generate_extension_dispatcher
+''', BASE, tmp_path, tcl, *guards.split())
+    dispatcher = tmp_path / "misc_ext_init.c"
+    if error:
+        assert result.returncode != 0 and error in result.stderr, result
+        assert not dispatcher.exists()
+        assert all("_Standalone" not in f.read_text() for f in tmp_path.glob("*.c"))
+    else:
+        assert result.returncode == 0, result.stderr
+        assert dispatcher.read_text().count("rc = sqlite3") == 3
+
+
+def test_dispatcher_on_a_small_stack(tmp_path):
+    """Exercise the shared Windows scanner with the 1 MiB stack used by MSVC."""
+    tcl = shutil.which("jimsh") or shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires jimsh or tclsh")
+    src = tmp_path / "series.c"
+    prefix = "/*\n" + ("** A long source header with a 'quote' and a slash /.\n" * 512) + "*/\n"
+    src.write_text(prefix + "int sqlite3SeriesInit(sqlite3 *db){return 0;}\n")
+    result = shell('cd "$1"; shift; ulimit -c 0; ulimit -s 1024; exec "$@"',
+                   tmp_path, tcl, BASE / "tool/patch_sqlite_misc_autoext.tcl", src.name)
+    assert result.returncode == 0, result
+    assert src.read_text().startswith(prefix)
+    assert "sqlite3SeriesInit(db)" in (tmp_path / "misc_ext_init.c").read_text()
+
+
+def test_dispatcher_definition_and_retry(tmp_path):
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    cmd = [tcl, BASE / "tool/patch_sqlite_misc_autoext.tcl"]
+    source = tmp_path / "demo.c"
+    original = r'''#include <sqlite3ext.h> /* public interface */
+SQLITE_EXTENSION_INIT1
+/* int sqlite3_ghost_init(void) {} */
+int sqlite3DemoInit(sqlite3 *db);
+int sqlite3_demo_init( /* loader */ sqlite3 *db, char **msg, const sqlite3_api_routines *api){
+    if (db) SQLITE_EXTENSION_INIT2(api);
+    if (!db) (void)msg;
+    (void)msg; /* (void)pzErrMsg; */ return register_name("csv(void)pzErrMsg;demo");
+}
+'''
+    source.write_text(original)
+    subprocess.run([*cmd, source.name], cwd=tmp_path, check=True)
+    patched = source.read_text()
+    assert "sqlite3DemoInitBody(db, msg, api)" in patched
+    assert "sqlite3_free(zError);" in patched
+    assert patched.endswith(original[original.index("{\n    if"):])
+    dispatcher = tmp_path / "misc_ext_init.c"
+    assert "sqlite3DemoInit(db)" in dispatcher.read_text()
+    before = dispatcher.read_bytes()
+    subprocess.run([*cmd, source], cwd=tmp_path, check=True)
+    assert source.read_text() == patched and dispatcher.read_bytes() == before
+
+    alias = tmp_path / "alias.c"
+    alias.symlink_to(source.name)
+    hardlink = tmp_path / "reserved.c"
+    os.link(dispatcher, hardlink)
+    for args in [[], [alias], [source, alias], [alias, source], [dispatcher], [hardlink]]:
+        result = subprocess.run([*cmd, *args], cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode and result.stderr
+        assert dispatcher.read_bytes() == before and source.read_text() == patched
+        assert alias.is_symlink()
+    source.unlink()
+    for content in [None, "int sqlite3DemoInit(sqlite3 *db);", original.replace("char **", "char *")]:
+        if content is not None:
+            source.write_text(content)
+        result = subprocess.run([*cmd, source], cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode and source.name in result.stderr
+        assert dispatcher.read_bytes() == before
 
 
 def test_clean_preserves_unmanaged_directory(tmp_path):
@@ -305,3 +567,153 @@ def test_workspace_cleanup_preserves_exit_status(tmp_path, command, status):
     assert result.returncode == status
     assert not list(root.glob(".work.*"))
     assert (root / "cache/sqlite.zip").read_bytes() == b"cached"
+
+
+@pytest.mark.parametrize("link", ["file", "hard-child", "subtree", "staging", "failed-install"])
+def test_fp16_never_writes_through_staged_links(tmp_path, link):
+    """Stage the real hook into a dirty tree and keep every outside file intact."""
+    with ZipFile(tmp_path / "fp16_master.zip", "w") as archive:
+        for name in ("fp16.h", "fp16/fp16.h", "fp16/macros.h", "fp16/bitcasts.h"):
+            archive.writestr("FP16-master/include/" + name, "new")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original = outside / "macros.h"
+    original.write_bytes(b"original")
+    tsrc = tmp_path / "tsrc"
+    if link == "staging":
+        tsrc.symlink_to(outside, target_is_directory=True)
+    else:
+        tsrc.mkdir()
+    if link == "subtree":
+        (tsrc / "fp16").symlink_to(outside, target_is_directory=True)
+    elif link != "staging":
+        (tsrc / "fp16").mkdir()
+        os.link(original, tsrc / "fp16/macros.h")
+        if link == "file":
+            (tsrc / "fp16.h").symlink_to(original)
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+cache=$2
+work=$2/work
+tsrc=$2/tsrc
+load_build_helpers
+source "$base/sqlite_ext_pblob.sh"
+mv() {
+    if [[ $3 == */include/fp16 && $mode == failed-install ]]; then return 1; fi
+    command mv "$@"
+}
+mode=$3
+stage_fp16_headers
+''', BASE, tmp_path, link)
+    assert list(outside.iterdir()) == [original]
+    assert original.read_bytes() == b"original"
+    if link == "hard-child":
+        assert result.returncode == 0, result.stderr
+        assert (tsrc / "fp16/macros.h").read_bytes() == b"new"
+        assert (tsrc / "fp16.h").read_bytes() == b"new"
+    elif link == "failed-install":
+        assert result.returncode and "Cannot install" in result.stderr
+        assert original.samefile(tsrc / "fp16/macros.h")
+    else:
+        assert result.returncode and "Invalid FP16 staging" in result.stderr
+
+
+@pytest.mark.parametrize("item", ["vec1.c", "demo.c", "misc_ext_init.c", "tsrc", "hard", "warm"])
+def test_staging_checks_warm_tree_before_compilation(tmp_path, item):
+    """A valid stamp must not allow a linked source, dispatcher or staging root."""
+    tree = tmp_path / "tsrc"
+    tree.mkdir()
+    (tree / "sqlite3.h").write_text("header")
+    (tmp_path / ".target_source").touch()
+    outside = tmp_path / "outside"
+    outside.write_text("untouched")
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+work=$2
+build=$2
+tsrc=$build/tsrc
+extension_stamp=$tsrc/.extensions-ready
+macros=(DEMO VEC1)
+names=(demo.c)
+separate_names=(vec1.c)
+guard_sources=(demo.c vec1.c)
+extra_src=(tsrc/demo.c tsrc/misc_ext_init.c)
+make_sqlite() { [[ $1 == .target_source ]]; }
+copy_extension_sources() { die 'unexpected restaging'; }
+claim_extension_names
+for f in demo.c vec1.c misc_ext_init.c; do echo regular > "$tsrc/$f"; done
+mark_extensions_ready
+case $3 in
+  tsrc) mv "$tsrc" "$build/other"; ln -s other "$tsrc" ;;
+  hard) ln -f "$build/outside" "$tsrc/demo.c" ;;
+  warm) ;;
+  *) ln -sf "$build/outside" "$tsrc/$3" ;;
+esac
+prepare_target_sources
+''', BASE, tmp_path, item)
+    assert (result.returncode == 0) == (item == "warm"), result
+    assert "unexpected restaging" not in result.stderr
+    if item != "warm":
+        assert "regular" in result.stderr
+    assert outside.read_text() == "untouched"
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_staging_reserves_core_before_copy_or_callbacks(tmp_path, static):
+    root = tmp_path / "tsrc"
+    root.mkdir()
+    (root / "main.c").write_text("core")
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+source "$1/tool/sources.sh"
+tsrc=$2/tsrc
+work=$2
+build=$2
+extension_stamp=$tsrc/.extensions-ready
+add_source demo.c DEMO
+if [[ $3 == True ]]; then
+    separate_names+=(main.c)
+    macros+=(MAIN)
+else
+    add_source main.c MAIN
+fi
+validate_extension_names
+prepare_target_tree() { :; }
+copy_extension_sources() { die 'unexpected copy'; }
+prepare_target_sources
+''', BASE, tmp_path, str(static))
+    assert result.returncode and "owned by SQLite: main.c" in result.stderr
+    assert (root / "main.c").read_text() == "core"
+    assert not (root / "demo.c").exists()
+
+
+@pytest.mark.parametrize("shape", ["diamond", "inactive-first", "two-roots"])
+def test_bundle_once_compiles_across_include_sites(tmp_path, shape):
+    """Only the preprocessor knows which occurrence will actually be active."""
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl or not shutil.which("gcc"):
+        pytest.skip("requires Tcl or Jim and GCC")
+    header = b"#pragma once\r\nstatic int demo(void){return 17;}\r\n"
+    (tmp_path / "shared.h").write_bytes(header)
+    for name in ("left", "right"):
+        (tmp_path / f"{name}.h").write_text('#include "shared.h"\n')
+    left = '#include "left.h"\n'
+    if shape == "inactive-first":
+        left = "#if 0\n" + left + "#endif\n"
+    roots = [tmp_path / "a.c"]
+    right = '#include "right.h"\nint use(void){return demo();}\n'
+    if shape == "two-roots":
+        roots.append(tmp_path / "b.c")
+        roots[0].write_text(left)
+        roots[1].write_text(right)
+    else:
+        roots[0].write_text(left + right)
+    for root in roots:
+        subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", root.name],
+                       check=True, cwd=tmp_path, timeout=15)
+    merged = b"\n".join(p.read_bytes() for p in roots)
+    assert b"#pragma once" not in merged and b"#include" not in merged
+    assert (tmp_path / "shared.h").read_bytes() == header
+    subprocess.run(["gcc", "-x", "c", "-Werror=implicit-function-declaration",
+                    "-fsyntax-only", "-"], input=merged, cwd=tmp_path, check=True, timeout=15)

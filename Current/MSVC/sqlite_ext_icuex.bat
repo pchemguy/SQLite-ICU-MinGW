@@ -21,7 +21,8 @@ if "%SQLITE_ENABLE_ICUEX%"=="0" (
 )
 
 call :ICUEX_DOWNLOAD    || exit /b !ERRORLEVEL!
-call :EXTRA_SRC_THIRD   || exit /b !ERRORLEVEL!
+call :EXTRA_SRC_THIRD
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %WARN% Completed SQLite ICUex preparation.
@@ -68,32 +69,9 @@ endlocal & exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-set OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ICUEX
-
-set SOURCES=^
-    "%CACHEDIR%\SQLiteICUex\src\icuex.c"
-
-set MISC_EXT=^
-    "icuex.c"
-
-echo %INFO% ========== Copy MISC_EXT ===========
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %SOURCES% "%TSRC%" || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Patch MISC_EXT ===========
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Bundle MISC_EXT ===========
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-
-set EXTRA_SRC=%EXTRA_SRC% ^
-    ""%TSRC%\icuex.c""
+:: The same pair selects the compiler guard and verifies the staged initializer.
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" ICUEX "%CACHEDIR%\SQLiteICUex\src\icuex.c"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~

@@ -3,8 +3,9 @@
 #===============================================================================
 # SCRIPT:      patch_sqlite_vec1.tcl
 # PURPOSE:     Stage SQLite's ext/vec1/vec1.c for separate static compilation.
-# USAGE:       tclsh patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c>
+# USAGE:       tclsh patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c> ?--owner NAME?
 # INPUT:       The original Vec1 source, before the generic autoextension patch.
+#              The MSVC hook supplies --owner to reserve the staged basename.
 # OUTPUT:      A fresh C file for patch_sqlite_misc_autoext.tcl and the compiler.
 #
 # OVERVIEW:
@@ -16,7 +17,8 @@
 #      the baseline object defines this entry point. Compile with VEC1_STATIC
 #      and SQLITE_CORE. Never append this file to the SQLite amalgamation.
 #   4. Reject an existing destination matching the upstream file before
-#      writing. The adjacent file_utils.tcl stages and replaces the output
+#      writing. MSVC Jim checks both paths for directory junctions and other
+#      reparse points. The adjacent file_utils.tcl stages and replaces the output
 #      with rollback on Windows Jim. Run with SQLite's Jim or Tcl 8.6.
 #===============================================================================
 
@@ -87,8 +89,8 @@ int sqlite3Vec1Init(sqlite3 *db){
     return $prefix
 }
 
-if {$argc != 2} {
-    error "Usage: patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c>"
+if {$argc != 2 && !($argc == 4 && [lindex $argv 2] eq "--owner")} {
+    error "Usage: patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c> ?--owner NAME?"
 }
 lassign $argv src dst
 # Compare complete paths. Jim's dirname and tail only recognize forward
@@ -97,11 +99,27 @@ if {[file exists $dst] &&
     [path_compare_form [normalize_existing $src]] eq [path_compare_form [normalize_existing $dst]]} {
     error "The staged Vec1 destination must differ from the upstream source"
 }
+if {[msvc_bootstrap_jim]} {
+    msvc_require_plain_path $src
+    if {[file exists $dst]} {
+        msvc_require_plain_path $dst
+    } else {
+        msvc_require_plain_path [file dirname [string map {\\ /} $dst]]
+    }
+}
 set in [open $src r]
 try {
     set staged [adapt_vec1 [read $in]]
 } finally {
     close $in
+}
+if {$argc == 4} {
+    set dir [file dirname [string map {\\ /} $dst]]
+    set source [string map {\\ /} $src]
+    if {[file tail $source] ne [file tail [string map {\\ /} $dst]]} {
+        error "owned Vec1 source must retain its basename"
+    }
+    claim_staged_sources $dir [lindex $argv 3] [list $source]
 }
 with_staged_file $dst out {
     puts -nonewline $out $staged

@@ -17,6 +17,7 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
+declare -a guard_sources=()
 declare -a separate_names=() hook_inputs=() make_extensions=()
 declare -i stock_count=0
 declare -a download_urls=() download_targets=()
@@ -50,6 +51,7 @@ main() {
     load_build_helpers
     create_workspace
     collect_extensions
+    validate_extension_names
     ensure_dependencies
     prepare_sqlite_source
     fetch_registered_downloads
@@ -282,6 +284,35 @@ collect_extensions() {
     if (( USE_EXTRAS )); then load_project_hooks; fi
 }
 
+# All hooks share one tsrc. Reject collisions before copying a source or
+# clearing the previous dispatcher, including separately compiled inputs.
+validate_extension_names() {
+    local name previous index guard separate=0
+    local -a seen=()
+    local -A guards=()
+    for name in "${names[@]}" "${separate_names[@]}"; do
+        [[ ${name##*/} != misc_ext_init.c ]] || die 'misc_ext_init.c is reserved for the dispatcher.'
+        [[ -n $name && $name != */* ]] || die "Expected a staged basename: $name"
+        for previous in "${seen[@]}"; do
+            [[ $previous != "$name" ]] || die "Duplicate staged basename: $name"
+        done
+        seen+=("$name")
+    done
+    (( ${#macros[@]} == ${#seen[@]} )) || die 'Extension source and guard counts differ.'
+    # add_source recorded its guard positions. The remaining positions belong
+    # to separately compiled sources in their own registration order.
+    for index in "${!macros[@]}"; do
+        guard=${macros[index]}
+        [[ $guard =~ ^[A-Z0-9_]+$ ]] || die "Invalid extension guard: $guard"
+        [[ ! ${guards[$guard]+set} ]] || die "Duplicate extension guard: $guard"
+        guards[$guard]=1
+        if [[ ! ${guard_sources[index]+set} ]]; then
+            guard_sources[index]=${separate_names[separate]}
+            (( separate += 1 ))
+        fi
+    done
+}
+
 # Register the 15 stock sources and their build macros in amalgamation order.
 register_stock_extensions() {
     local name macro
@@ -395,9 +426,14 @@ verify_configured_zlib() {
     grep -Eq '^LDFLAGS\.zlib *=.*-lz' "$build/Makefile" || die 'SQLite configure did not find the required zlib.'
 }
 
-# Generate the target source tree and restage selected extensions when needed.
+# Guard the root before Make can use it. Validate the selected files even on
+# a cache hit, when no preparation callback or Tcl tool will run.
 prepare_target_sources() {
+    [[ ! -L $tsrc ]] || die "Expected a regular staging directory: $tsrc"
     prepare_target_tree
+    if (( ${#macros[@]} == 0 )); then return 0; fi
+    check_staged_paths
+    claim_extension_names
     if extensions_need_staging; then
         invalidate_extension_stamp
         copy_extension_sources
@@ -407,6 +443,8 @@ prepare_target_sources() {
         verify_dispatcher_entries
         bundle_extension_headers
         mark_extensions_ready
+    else
+        check_private_sources "${names[@]}"
     fi
 }
 
@@ -414,6 +452,24 @@ prepare_target_sources() {
 prepare_target_tree() {
     if [[ ! -s $tsrc/sqlite3.h ]]; then rm -f -- "$build/.target_source"; fi
     make_sqlite .target_source
+}
+
+# SQLite recreates tsrc on each .target_source rebuild. Claim the selected
+# basenames once per tree, before any callback can replace a core file. Keep
+# this record across failed attempts, independently of the readiness stamp.
+claim_extension_names() {
+    local record=$tsrc/.extension-sources requested=$work/extension-sources name
+    printf '%s\0' "${guard_sources[@]}" "${macros[@]}" > "$requested"
+    if [[ -e $record || -L $record ]]; then
+        [[ -f $record && ! -L $record ]] && cmp -s -- "$record" "$requested" ||
+            die "Staged extension ownership changed: $record"
+        return
+    fi
+    for name in "${guard_sources[@]}"; do
+        [[ ! -e $tsrc/$name && ! -L $tsrc/$name ]] ||
+            die "Extension basename already owned by SQLite: $name"
+    done
+    mv -T -- "$requested" "$record"
 }
 
 # Return success when selected source files or their preparation stamp are stale.
@@ -432,11 +488,43 @@ invalidate_extension_stamp() {
     rm -f -- "$extension_stamp"
 }
 
-# Copy the selected stock and project C sources into the target tree.
-copy_extension_sources() {
-    if (( ${#sources[@]} == 0 )); then return 0; fi
-    cp -- "${sources[@]}" "$tsrc/"
+# Reject shared inodes before in-place preparation or reuse. During a fresh
+# copy the amalgamated inputs are replaced by rename, so old hard links are safe.
+check_private_sources() {
+    local name
+    for name in "$@"; do
+        [[ ! -e $tsrc/$name || $(stat -c %h -- "$tsrc/$name") == 1 ]] ||
+            die "Expected a separate regular staged copy: $name"
+    done
 }
+
+# Reject links to the dispatcher and special files before and after callbacks.
+check_staged_paths() {
+    local name
+    [[ -d $tsrc && ! -L $tsrc ]] || die "Expected a regular staging directory: $tsrc"
+    [[ ! -L $tsrc/misc_ext_init.c && ( ! -e $tsrc/misc_ext_init.c || -f $tsrc/misc_ext_init.c ) ]] ||
+        die "Expected a regular dispatcher: $tsrc/misc_ext_init.c"
+    for name in "${names[@]}" "${separate_names[@]}"; do
+        [[ ! -L $tsrc/$name && ( ! -e $tsrc/$name || -f $tsrc/$name ) &&
+            ! $tsrc/$name -ef $tsrc/misc_ext_init.c ]] ||
+            die "Expected a separate regular staged copy: $name"
+    done
+    check_private_sources misc_ext_init.c "${separate_names[@]}"
+}
+
+# Finish copying the whole group before replacing any destination. Renames
+# within tsrc break existing hard links without writing to the other names.
+copy_extension_sources() (
+    local pending name
+    check_staged_paths
+    if (( ${#sources[@]} == 0 )); then return 0; fi
+    pending=$(mktemp -d -- "$tsrc/.sources.XXXXXXXX")
+    trap 'rm -rf -- "${pending:?}"' EXIT
+    cp -- "${sources[@]}" "$pending/"
+    for name in "${names[@]}"; do
+        mv -fT -- "$pending/$name" "$tsrc/$name"
+    done
+)
 
 # Run the preparation callbacks registered by the selected project hooks.
 run_extension_prepare_hooks() {
@@ -454,10 +542,17 @@ select_tcl_interpreter() {
     fi
 }
 
-# Patch extension initializers and generate a fresh misc_ext_init.c in the target tree.
+# Have Tcl verify each guard against its own definition before installing edits.
 generate_extension_dispatcher() {
+    local index
+    local -a pairs=()
+    check_staged_paths
+    check_private_sources "${names[@]}"
+    for index in "${!macros[@]}"; do
+        pairs+=("${macros[index]}" "${guard_sources[index]}")
+    done
     rm -f -- "$tsrc/misc_ext_init.c"
-    (cd "$tsrc" && "$tcl" "$base/tool/patch_sqlite_misc_autoext.tcl" "${names[@]}" "${separate_names[@]}")
+    (cd "$tsrc" && "$tcl" "$base/tool/patch_sqlite_misc_autoext.tcl" --expect-guards "${pairs[@]}")
 }
 
 # Require one generated dispatcher entry for every registered build macro.

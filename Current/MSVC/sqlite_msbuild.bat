@@ -12,6 +12,11 @@
 ::   project extensions via sqlite_ext_* hooks, DLL export/import-library
 ::   generation, and final artifact collection.
 ::
+::   tool\stage_sources.bat checks copies, patches and include expansion for
+::   each amalgamated group. Guard/file pairs supply both OPT_XTRA and
+::   EXTRA_SRC. Tcl failures report the stage, caller, script
+::   and signed exit code before the build stops.
+::
 ::   Static hooks set STATIC_EXTRA=1 to request the dispatcher and append
 ::   their own link inputs to TLIBS. Both build calls pass STATIC_RULES
 ::   after SQLite's Makefile.msc so each fragment can add prerequisites
@@ -56,6 +61,7 @@ exit /b %ERRORLEVEL%
 :MAIN
 
 setlocal EnableExtensions EnableDelayedExpansion
+set "DIRCMD="
 
 set "EXIT_STATUS=0"
 
@@ -93,14 +99,17 @@ if "%USE_ICU%"=="1" (
 call :SQLITE_BUILD_INIT       || exit /b !ERRORLEVEL!
 
 if "%SQLITE_EXTRA%"=="1" (
-    call :EXTRA_SRC_STOCK     || exit /b !ERRORLEVEL!
+    call :EXTRA_SRC_STOCK
+    if not "!ERRORLEVEL!"=="0" exit /b !ERRORLEVEL!
 )
 
 if "%USE_EXTRAS%"=="1" (
-    call :EXTRA_SRC_THIRD     || exit /b !ERRORLEVEL!
+    call :EXTRA_SRC_THIRD
+    if not "!ERRORLEVEL!"=="0" exit /b !ERRORLEVEL!
 )
 
-call :SQLITE_BUILD %*         || exit /b !ERRORLEVEL!
+call :SQLITE_BUILD %*
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :COLLECT_BINARIES
 
 echo:
@@ -512,7 +521,7 @@ set "SECTION=ZLIB_BUILD"
 echo:
 if not exist "%ZLIBDIR%\zlib1.dll" (
     echo %INFO% ===== Building ZLIB =====
-    cd /d "%SQLITEDIR%"
+    cd /d "%SQLITEDIR%" || exit /b !ERRORLEVEL!
     nmake /nologo "TOP=%SQLITEDIR%" "ZLIBLIB=all" /f "%SQLITE_MAKEFILE%" zlib
     set "EXIT_STATUS=!ERRORLEVEL!"
     if "!EXIT_STATUS!"=="0" (
@@ -539,6 +548,7 @@ endlocal & exit /b %EXIT_STATUS%
 :ICU_CONDA
 
 setlocal
+set "DIRCMD="
 set "SECTION=ICU_CONDA"
 
 set "EXIT_STATUS=0"
@@ -670,78 +680,30 @@ exit /b %EXIT_STATUS%
 
 set "SECTION=EXTRA_SRC_STOCK"
 
-set OPT_XTRA=%OPT_XTRA%      ^
-    -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit ^
-    -DSQLITE_ENABLE_COMPRESS ^
-    -DSQLITE_ENABLE_CSV      ^
-    -DSQLITE_ENABLE_DECIMAL  ^
-    -DSQLITE_ENABLE_FUZZER   ^
-    -DSQLITE_ENABLE_NOOP     ^
-    -DSQLITE_ENABLE_PREFIXES ^
-    -DSQLITE_ENABLE_REGEXP   ^
-    -DSQLITE_ENABLE_REMEMBER ^
-    -DSQLITE_ENABLE_ROT      ^
-    -DSQLITE_ENABLE_SERIES   ^
-    -DSQLITE_ENABLE_SHA      ^
-    -DSQLITE_ENABLE_SHATHREE ^
-    -DSQLITE_ENABLE_SQLAR    ^
-    -DSQLITE_ENABLE_UINT     ^
-    -DSQLITE_ENABLE_UUID
+cd /d "%SQLITEDIR%\ext\misc" || (
+    echo %ERROR% Cannot enter "%SQLITEDIR%\ext\misc" to copy stock sources. 1>&2
+    exit /b 1
+)
 
-cd /d "%SQLITEDIR%\ext\misc"
-
-set MISC_EXT=^
-    "compress.c"  ^
-    "csv.c"       ^
-    "decimal.c"   ^
-    "fuzzer.c"    ^
-    "noop.c"      ^
-    "prefixes.c"  ^
-    "regexp.c"    ^
-    "remember.c"  ^
-    "rot13.c"     ^
-    "series.c"    ^
-    "sha1.c"      ^
-    "shathree.c"  ^
-    "sqlar.c"     ^
-    "uint.c"      ^
-    "uuid.c"
-
-echo %INFO% ========== Copy MISC_EXT ===========
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %MISC_EXT% "%TSRC%" || exit /b !ERRORLEVEL!
-
-echo:
-echo %INFO% ========== Patch MISC_EXT ===========
-echo:
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo:
-echo %INFO% ========== Bundle MISC_EXT ===========
-echo:
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo:
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-echo:
-
-set EXTRA_SRC=%EXTRA_SRC%      ^
-    ""%TSRC%\compress.c""      ^
-    ""%TSRC%\csv.c""           ^
-    ""%TSRC%\decimal.c""       ^
-    ""%TSRC%\fuzzer.c""        ^
-    ""%TSRC%\noop.c""          ^
-    ""%TSRC%\prefixes.c""      ^
-    ""%TSRC%\regexp.c""        ^
-    ""%TSRC%\remember.c""      ^
-    ""%TSRC%\rot13.c""         ^
-    ""%TSRC%\series.c""        ^
-    ""%TSRC%\sha1.c""          ^
-    ""%TSRC%\shathree.c""      ^
-    ""%TSRC%\sqlar.c""         ^
-    ""%TSRC%\uint.c""          ^
-    ""%TSRC%\uuid.c""          ^
-    ""%TSRC%\misc_ext_init.c""
+call "%TOOLDIR%\stage_sources.bat" "ext/misc" ^
+    COMPRESS "compress.c" ^
+    CSV "csv.c" ^
+    DECIMAL "decimal.c" ^
+    FUZZER "fuzzer.c" ^
+    NOOP "noop.c" ^
+    PREFIXES "prefixes.c" ^
+    REGEXP "regexp.c" ^
+    REMEMBER "remember.c" ^
+    ROT "rot13.c" ^
+    SERIES "series.c" ^
+    SHA "sha1.c" ^
+    SHATHREE "shathree.c" ^
+    SQLAR "sqlar.c" ^
+    UINT "uint.c" ^
+    UUID "uuid.c"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+set "OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit"
+set EXTRA_SRC=%EXTRA_SRC% ""%TSRC%\misc_ext_init.c""
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~
@@ -760,7 +722,8 @@ set "SECTION=EXTRA_SRC_THIRD"
 
 for %%P in ("%~dp0sqlite_ext_*") do (
     echo %INFO% ========== Processing "%%~P" ==========
-    call "%%~P" || exit /b !ERRORLEVEL!
+    call "%%~P"
+    if not "!ERRORLEVEL!"=="0" exit /b !ERRORLEVEL!
 )
 
 set "NEED_DISPATCHER="
@@ -801,7 +764,8 @@ if not "%ERRORLEVEL%"=="0" (
 
 :: ----- Replace sqlite3.def -----
 
-call :SQLITE_EXPORTS || exit /b !ERRORLEVEL!
+call :SQLITE_EXPORTS
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% %*
 if not "%ERRORLEVEL%"=="0" (
@@ -813,7 +777,7 @@ if not "%ERRORLEVEL%"=="0" (
 
 lib /def:"%BUILDDIR%\sqlite3.def" /out:"%BUILDDIR%\sqlite3.lib" /machine:%VSCMD_ARG_TGT_ARCH%
 if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% Error updating static SQLite lib.
+    echo %ERROR% Error updating SQLite import library sqlite3.lib.
     exit /b %ERRORLEVEL%
 )
 
@@ -832,13 +796,18 @@ exit /b 0
 
 :: Capture dumpbin separately so its failure cannot be masked by a pipe.
 :: Both temporary files are truncated, including after an interrupted run.
+:: Only install the DEF after the parser has flushed its redirected output.
 
 set "SECTION=SQLITE_EXPORTS"
 
 dumpbin /linkermember:2 "%BUILDDIR%\libsqlite3.lib" >"%BUILDDIR%\exports.txt" || exit /b !ERRORLEVEL!
 "%TCLSH_CMD%" "%TOOLDIR%\generate_exports.tcl" ^
               <"%BUILDDIR%\exports.txt" ^
-              >"%BUILDDIR%\sqlite3.def.tmp" || exit /b !ERRORLEVEL!
+              >"%BUILDDIR%\sqlite3.def.tmp"
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% SQLITE_EXPORTS failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\generate_exports.tcl" with exit code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
 move /Y "%BUILDDIR%\sqlite3.def.tmp" "%BUILDDIR%\sqlite3.def" >nul || exit /b !ERRORLEVEL!
 del /Q "%BUILDDIR%\exports.txt"
 
