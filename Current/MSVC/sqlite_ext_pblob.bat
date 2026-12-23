@@ -23,7 +23,8 @@ if "%SQLITE_ENABLE_PBLOB%"=="0" (
 call :PBLOB_DOWNLOAD    || exit /b !ERRORLEVEL!
 call :FP16_DOWNLOAD     || exit /b !ERRORLEVEL!
 call :FP16_EXTRACT      || exit /b !ERRORLEVEL!
-call :EXTRA_SRC_THIRD   || exit /b !ERRORLEVEL!
+call :EXTRA_SRC_THIRD
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %WARN% Completed SQLite PBLOB preparation.
@@ -133,19 +134,8 @@ set SOURCES=^
 set MISC_EXT=^
     "pblob.c"
 
-echo %INFO% ========== Copy MISC_EXT ===========
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %SOURCES% "%TSRC%" || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Patch MISC_EXT ===========
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Bundle MISC_EXT ===========
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
+call "%TOOLDIR%\stage_sources.bat" "%~nx0"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
 

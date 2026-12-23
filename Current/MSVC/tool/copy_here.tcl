@@ -1,8 +1,13 @@
 #!/usr/bin/tclsh
 #
-# copy_here.tcl -- Copy files and directories into the current directory.
+# copy_here.tcl -- Stage files for SQLite or copy files and directories here.
 #
-# Each argument may be:
+# The MSVC build uses --files-to with an existing destination directory and
+# literal source filenames. Copy in binary mode, flush, close and verify the
+# size of each staged file before installation. Stop on the first failure.
+# Earlier successful copies remain in place.
+#
+# Without --files-to, copy into the current directory. Each argument may be:
 #   * a literal file path
 #   * a literal directory path
 #   * a glob pattern matching files and/or directories
@@ -16,6 +21,7 @@
 # there. Full Tcl handles its own recursive copies.
 #
 # Usage:
+#   jimsh0 copy_here.tcl --files-to DIR FILE ?FILE ...?
 #   tclsh copy_here.tcl PATH_OR_GLOB ?PATH_OR_GLOB ...?
 #
 # Examples:
@@ -27,9 +33,11 @@
 source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tcl]
 
 proc usage {{channel stdout}} {
+    puts $channel "Usage: jimsh0 copy_here.tcl --files-to DIR FILE ?FILE ...?"
     puts $channel "Usage: tclsh copy_here.tcl PATH_OR_GLOB ?PATH_OR_GLOB ...?"
     puts $channel ""
-    puts $channel "Copy files, directories, or glob matches into the current directory."
+    puts $channel "Use --files-to for literal files and an existing destination directory."
+    puts $channel "Otherwise copy files, directories or glob matches into the current directory."
 }
 
 proc expandArgument {argument} {
@@ -42,9 +50,30 @@ proc expandArgument {argument} {
     return [glob -nocomplain -- $argument]
 }
 
-# Both paths are absolute. Bootstrap Jim does not accept "file copy --".
+# Jim's file copy can lose a buffered write error on close. Use the shared
+# writer and check the byte count after the output channel has closed.
+proc copyFile {source target} {
+    set size [file size $source]
+    with_staged_file $target output {
+        fconfigure $output -translation binary
+        set input [open $source rb]
+        try {
+            while {1} {
+                set chunk [read $input 65536]
+                if {[string length $chunk] == 0} { break }
+                puts -nonewline $output $chunk
+            }
+        } finally {
+            close $input
+        }
+    } {} $size
+}
+
+# Full Tcl supports directory copies. Jim needs an explicit walk.
 proc copyTree {source target} {
-    if {$::tcl_platform(engine) ne "Jim" || [file type $source] eq "file"} {
+    if {[file type $source] eq "file"} {
+        copyFile $source $target
+    } elseif {$::tcl_platform(engine) ne "Jim"} {
         file copy $source $target
     } elseif {[file type $source] eq "directory"} {
         file mkdir $target
@@ -59,7 +88,7 @@ proc copyTree {source target} {
 
 # Keep old and new trees separate. Never remove the backup after a failed
 # restore. Only remove the staging directory when it is empty.
-proc copyOne {matchedPath destinationDir} {
+proc copyOne {matchedPath destinationDir {filesOnly 0}} {
     global seen
     set source [file normalize $matchedPath]
     set key [path_compare_form $source]
@@ -70,6 +99,10 @@ proc copyOne {matchedPath destinationDir} {
     set destination [file join $destinationDir $name]
     if {[path_is_within $source $destination] || [path_is_within $destination $source]} {
         error "source and destination overlap"
+    }
+    if {$filesOnly} {
+        copyFile $source $destination
+        return
     }
 
     set lock [open_sibling $destination tmp marker]
@@ -111,10 +144,27 @@ if {[llength $argv] == 1 && [lindex $argv 0] in {-h --help}} {
     exit 0
 }
 
+array set seen {}
+if {[lindex $argv 0] eq "--files-to"} {
+    if {[llength $argv] < 3} {
+        usage stderr
+        exit 2
+    }
+    set dest [string map {\\ /} [lindex $argv 1]]
+    if {![file isdirectory $dest]} { error "expected an existing directory: $dest" }
+    set destinationDir [file normalize $dest]
+    foreach arg [lrange $argv 2 end] {
+        set path [string map {\\ /} $arg]
+        if {![file isfile $path]} { error "expected a regular file: $path" }
+        if {[catch {copyOne $path $destinationDir 1} message]} {
+            error "Cannot copy \"$path\": $message"
+        }
+    }
+    exit 0
+}
+
 set destinationDir [file normalize .]
 set failed 0
-
-array set seen {}
 
 foreach rawArgument $argv {
     set matches [expandArgument $rawArgument]

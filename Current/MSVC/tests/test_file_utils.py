@@ -151,6 +151,20 @@ def test_replace_preserves_unrelated_temp(tmp_path, run):
     assert occupied.read_bytes() == b"keep"
 
 
+def test_deep_include_graph(tmp_path, run):
+    """Exceed bootstrap Jim's call limit with short paths in a single directory."""
+    last = 1050
+    for n in range(last):
+        (tmp_path / f"{n}.h").write_bytes(f'#include "{n + 1}.h"\n'.encode())
+    leaf = tmp_path / f"{last}.h"
+    leaf.write_bytes(b'#include "1048.h"\n')
+    # Check that both discovery and ordering reach the cycle before any writes.
+    run("bundle_extra_src.tcl", "0.h",
+        error="local include cycle detected: 1048.h -> 1049.h -> 1050.h -> 1048.h")
+    assert (tmp_path / "0.h").read_bytes() == b'#include "1.h"\n'
+    assert not list(tmp_path.glob("*.tmp*"))
+
+
 def test_copy_files_and_directories(tmp_path, run):
     src = tmp_path / "source"
     (src / "include").mkdir(parents=True)
@@ -168,7 +182,32 @@ def test_copy_files_and_directories(tmp_path, run):
     assert not list(tmp_path.glob("*.tmp*"))
 
 
-def test_failed_copy_keeps_destination(tmp_path, run):
+def test_stage_literal_files(tmp_path, run):
+    """The build passes file paths and an existing target directory to the copier."""
+    source = tmp_path / "source files"
+    source.mkdir()
+    dest = tmp_path / "target files"
+    dest.mkdir()
+    for name, data in (("empty.c", b""), ("exact.c", b"x" * 65536),
+                       ("multi [1].c", bytes(range(256)) * 777)):
+        (source / name).write_bytes(data)
+        (dest / name).write_bytes(b"old")
+    run("copy_here.tcl", "--files-to", dest, *sorted(source.iterdir()))
+    for path in source.iterdir():
+        assert (dest / path.name).read_bytes() == path.read_bytes()
+    run("copy_here.tcl", "--files-to", dest, source, error="regular file")
+    (source / "later.c").write_bytes(b"later")
+    run("copy_here.tcl", "--files-to", dest, "source files/*.c", source / "later.c",
+        error="regular file")
+    assert not (dest / "later.c").exists()
+    run("copy_here.tcl", "--files-to", "missing", source / "exact.c", error="directory")
+    assert not (tmp_path / "missing").exists()
+    assert not list(dest.glob("*.tmp*"))
+
+
+@pytest.mark.parametrize("mode", ["standalone", "build"])
+@pytest.mark.parametrize("failure", ["flush", "short"])
+def test_failed_copy_keeps_destination(tmp_path, run, mode, failure):
     src = tmp_path / "source"
     src.mkdir()
     (src / "demo.c").write_bytes(b"new")
@@ -177,14 +216,25 @@ def test_failed_copy_keeps_destination(tmp_path, run):
     wrapper = tmp_path / "fail-copy.tcl"
     wrapper.write_text("""
 set tool [lindex $argv 0]
-set argv [list source/demo.c]
-rename file native_file
-proc file {op args} {
-    if {$op eq "copy"} {error "injected copy failure"}
-    return [native_file $op {*}$args]
+set failure [lindex $argv 1]
+set argv [lrange $argv 2 end]
+set argc [llength $argv]
+rename flush real_flush
+proc flush {channel} {
+    if {$::failure eq "flush"} { error "injected copy failure" }
+    real_flush $channel
+}
+rename puts real_puts
+proc puts {args} {
+    if {$::failure eq "short" && [lindex $args end] eq "new"} {
+        set args [lreplace $args end end ne]
+    }
+    real_puts {*}$args
 }
 source $tool
 """)
-    run(wrapper, TOOL / "copy_here.tcl", error="injected copy failure")
+    options = ["--files-to", "."] if mode == "build" else []
+    message = "injected copy failure" if failure == "flush" else "size mismatch"
+    run(wrapper, TOOL / "copy_here.tcl", failure, *options, "source/demo.c", error=message)
     assert target.read_bytes() == b"old"
     assert not list(tmp_path.glob("*.tmp*"))

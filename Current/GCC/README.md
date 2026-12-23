@@ -369,7 +369,9 @@ The driver stages the CLI, libraries, headers, and pkg-config file in a private 
 
 After registering the `ext/misc` modules and project hooks, the [driver](./sqlite_build.sh) obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered files, and configures SQLite if needed. On every build, the driver runs `make .target_source` and checks the [readiness stamp and staged files](#recover-or-switch-builds) for the selected extensions.
 
-When staging is required, the driver copies the sources destined for the amalgamation into `tsrc`, selects the interpreter for the extension tools, and runs the registered callbacks. The [initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) scans the amalgamated and separately compiled sources together, [adapts loadable entry points](#converting-a-loadable-entry-point) and emits the [initializer names and guards](#initializer-names-and-collisions). The driver verifies each expected guard, runs the [include bundler](./tool/bundle_extra_src.tcl) on the amalgamated sources only, and writes the readiness stamp.
+When staging is required, the driver copies the sources destined for the amalgamation into `tsrc`, selects the interpreter for the extension tools, and runs the registered callbacks. The [initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) scans the amalgamated and separately compiled sources together, [adapts loadable entry points](#converting-a-loadable-entry-point) and emits the [initializer names and guards](#initializer-names-and-collisions). The driver verifies each expected guard and runs the [include bundler](./tool/bundle_extra_src.tcl) on the amalgamated sources only. It writes the readiness stamp after bundling succeeds.
+
+The bundler scans the entire include graph and checks for cycles before rewriting any file. Both walks keep their state in Tcl arrays so deep include chains do not consume Jim’s call stack. The bundler rewrites each changed header once before processing its parents and inserts the header’s contents at each include site.
 
 | Order | What determines it | Effect |
 |---|---|---|
@@ -420,7 +422,7 @@ The scripts work with system Tcl 8.6 or SQLite’s bootstrap Jim and require no 
 
 The adapter compares complete normalized paths when the destination exists. On Linux, it preserves case and rejects a symlink back to the upstream file. A clean build skips normalization of a missing output because Unix Jim requires the path to exist.
 
-Each Tcl writer reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation, skips occupied names, and closes the staged output before installation. Linux uses a same-directory rename. Recovery applies to each file individually. A failed write preserves the previous file and leaves earlier replacements in place. The identical [MSVC helper](../MSVC/tool/file_utils.tcl) retains a backup during Windows Jim replacements to handle deletion before rename. The [driver’s staging and publication steps](#recover-or-switch-builds) have separate recovery rules.
+Each Tcl writer reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation, skips occupied names, and flushes and closes the staged output before installation. Linux uses a same-directory rename. Recovery applies to each file individually. A failed write preserves the previous file and leaves earlier replacements in place. The identical [MSVC helper](../MSVC/tool/file_utils.tcl) retains a backup during Windows Jim replacements to handle deletion before rename. The [driver’s staging and publication steps](#recover-or-switch-builds) have separate recovery rules.
 
 ### Static extension hooks
 
@@ -598,12 +600,12 @@ Every object depends on `tsrc/vec1.c` and `sqlite3.h`. The recipes use SQLite’
 From this directory with Python and pytest available, run the focused [helper tests](./tests/test_harness.py) without downloading SQLite.
 
 ```bash
-python3 -m pytest -q -rs tests/test_harness.py -k "static_rules or file_helpers or vec1_symlink or staged_writes or dispatcher"
+python3 -m pytest -q -rs tests/test_harness.py -k "static_rules or file_helpers or vec1_symlink or staged_writes or bundle or dispatcher"
 ```
 
 The static hook tests check argument boundaries and fragment order. They load `vec1.mk` into a small GNU Make fixture to check the prerequisites and link inputs of each target, including the order of objects supplied by two hooks. They also verify that the link settings stay local to the target.
 
-The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, include bundling, and dispatcher generation. The dispatcher checks cover definition matching, wrapper arguments, packed filename lists, reserved paths, failed retries and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
+The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, shared headers, cycle detection before rewriting, and dispatcher generation. The dispatcher checks cover definition matching, wrapper arguments, packed filename lists, reserved paths, failed retries and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
 
 #### Helper and native preset tests
 

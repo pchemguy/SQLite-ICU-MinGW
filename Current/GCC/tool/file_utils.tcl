@@ -5,7 +5,8 @@
 #              source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tcl]
 # INPUT:       Existing paths for normalization. A destination may be new.
 # OUTPUT:      with_staged_file writes through a caller-named channel and
-#              installs the file only after the writer, flush and close succeed.
+#              installs the file only after the writer, flush, close and any
+#              requested byte-count check succeed.
 #
 # Keep the MSVC and GCC copies identical. No command-line entry point or pid
 # is required. On Windows Jim, a failed replacement restores the previous file
@@ -97,8 +98,9 @@ proc finish_install {tmpPath filename backup} {
 }
 
 # Run the caller's writer with a fresh channel, then flush and close it
-# before installation. The optional callback runs after close for tracing.
-proc with_staged_file {filename channelVar writer {beforeInstall {}}} {
+# before installation. For binary copies, check the staged file against the
+# source size in bytes. The optional trace callback runs after validation.
+proc with_staged_file {filename channelVar writer {beforeInstall {}} {expectedSize {}}} {
   upvar 1 $channelVar channel
   set channel [open_sibling $filename tmp tmpPath]
   try {
@@ -107,6 +109,12 @@ proc with_staged_file {filename channelVar writer {beforeInstall {}}} {
       flush $channel
     } finally {
       close $channel
+    }
+    if {$expectedSize ne ""} {
+      set actual [file size $tmpPath]
+      if {$actual != $expectedSize} {
+        error "$filename: size mismatch (expected $expectedSize bytes, got $actual)"
+      }
     }
     if {$beforeInstall ne ""} { uplevel 1 $beforeInstall }
     install_file $tmpPath $filename

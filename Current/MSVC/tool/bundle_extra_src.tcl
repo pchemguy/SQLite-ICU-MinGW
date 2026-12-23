@@ -17,9 +17,11 @@
 # a literal #pragma once with a comment. The source header retains its pragma.
 #
 # Before writing, the script checks the targets, include paths, and reachable
-# graph for errors, including cycles. It then patches changed files in place,
-# dependencies first, including headers discovered below tsrc. The script
-# preserves bytes outside each replacement, including mixed line endings.
+# graph for errors, including cycles. Both graph walks keep their state in
+# Tcl arrays so include depth does not consume bootstrap Jim's call stack.
+# The script then patches changed files in place, dependencies first,
+# including headers discovered below tsrc. It preserves bytes outside each
+# replacement, including mixed line endings.
 #
 # The adjacent file_utils.tcl provides normalized paths, exclusive staging
 # and rollback for Windows Jim. A fresh destination needs no backup.
@@ -268,10 +270,9 @@ proc read_directive {line blockVar} {
   return [list $kind $name $prefix $suffix]
 }
 
-# Discover dependencies and record the byte spans of the directives to edit.
+# Record one file's direct dependencies and the spans of directives to edit.
 proc scan_file {filename} {
   global includes edits embedded
-  if {[info exists includes($filename)]} { return }
 
   trace_file scan $filename
   set raw [read_binary_file $filename]
@@ -322,37 +323,63 @@ proc scan_file {filename} {
     if {$eol eq ""} { set eol $lastEol }
     lappend edits($filename) [list $start $stop $kind $name $child $prefix $suffix $eol]
   }
-
-  foreach child $includes($filename) { scan_file $child }
 }
 
-# Visit one include-graph node and append it after all of its dependencies.
-proc visit_file {filename} {
-  global state includes order stack
-
-  if {[info exists state($filename)]} {
-    if {$state($filename) == 2} {
-      return
+# Push children in reverse order so the first include is scanned first.
+proc scan_graph {roots} {
+  global includes
+  set count 0
+  foreach root [lreverse $roots] { set pending([incr count]) $root }
+  while {$count > 0} {
+    set filename $pending($count)
+    incr count -1
+    if {[info exists includes($filename)]} { continue }
+    scan_file $filename
+    foreach child [lreverse $includes($filename)] {
+      set pending([incr count]) $child
     }
-    if {$state($filename) == 1} {
-      set first [lsearch -exact $stack $filename]
-      set cycle [concat [lrange $stack $first end] [list $filename]]
-      set names {}
-      foreach path $cycle {
-        lappend names [source_name $path]
+  }
+}
+
+# Each frame holds the active file and its next child. An edge to an active
+# file closes a cycle. A finished file can be shared by any number of parents.
+proc dependency_order {roots} {
+  global includes
+  set order {}
+  foreach root $roots {
+    if {[info exists done($root)]} { continue }
+    set depth 0
+    set path(0) $root
+    set next(0) 0
+    set active($root) 0
+    while {$depth >= 0} {
+      set filename $path($depth)
+      if {$next($depth) == [llength $includes($filename)]} {
+        unset active($filename)
+        set done($filename) 1
+        lappend order $filename
+        incr depth -1
+        continue
       }
-      error "local include cycle detected: [join $names { -> }]"
+
+      set child [lindex $includes($filename) $next($depth)]
+      incr next($depth)
+      if {[info exists done($child)]} { continue }
+      if {[info exists active($child)]} {
+        set names {}
+        for {set i $active($child)} {$i <= $depth} {incr i} {
+          lappend names [source_name $path($i)]
+        }
+        lappend names [source_name $child]
+        error "local include cycle detected: [join $names { -> }]"
+      }
+      incr depth
+      set path($depth) $child
+      set next($depth) 0
+      set active($child) $depth
     }
   }
-
-  set state($filename) 1
-  lappend stack $filename
-  foreach child $includes($filename) {
-    visit_file $child
-  }
-  set stack [lrange $stack 0 end-1]
-  set state($filename) 2
-  lappend order $filename
+  return $order
 }
 
 # Copy untouched spans verbatim. New lines inside an insertion use the
@@ -420,10 +447,7 @@ array set edits {}
 array set embedded {}
 array set spelling {}
 array set includes {}
-array set state {}
 set roots {}
-set order {}
-set stack {}
 
 # Phase 1: validate targets and scan the complete graph without changing files.
 foreach target $targets {
@@ -432,14 +456,10 @@ foreach target $targets {
     lappend roots $path
   }
 }
-foreach root $roots {
-  scan_file $root
-}
+scan_graph $roots
 
 # Phase 2: produce a dependency-first order and reject cycles before writing.
-foreach root $roots {
-  visit_file $root
-}
+set order [dependency_order $roots]
 
 # Phase 3: patch every discovered source in place, leaves before parents.
 set changed 0

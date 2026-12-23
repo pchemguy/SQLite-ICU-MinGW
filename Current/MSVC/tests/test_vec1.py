@@ -186,7 +186,11 @@ int sqlite3AlphaInit(sqlite3 *db){
 if "%SQLITE_ENABLE_ALPHA%"=="0" exit /b 0
 cd /d "%TSRC%" || exit /b 1
 copy /y "%~dp0alpha.c" alpha.c >nul || exit /b 1
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c || exit /b 1
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% Register alpha failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" with exit code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
 set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ALPHA"
 set "STATIC_EXTRA=1"
 set "TLIBS=%TLIBS% alpha.lo"

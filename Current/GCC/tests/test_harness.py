@@ -186,6 +186,44 @@ with_staged_file demo.c out {
     assert list(tmp_path.glob("*.tmp*")) == [dangling]
 
 
+def test_bundle_shared_headers_and_cycle(tmp_path):
+    """Scan in source order, reject late cycles and install dependencies once."""
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires tclsh or jimsh")
+    files = {
+        "main.c": '#include "first.h"\n#include "second.h"\n',
+        "first.h": '#include "shared.h"\n',
+        "second.h": '#include "shared.h"\n',
+        "shared.h": '#include "sqlite3.h"\n#define SHARED 1\n',
+        "last.c": '#include "loop.h"\n',
+        "loop.h": '#include "last.c"\n',
+    }
+    for name, body in files.items():
+        (tmp_path / name).write_text(body)
+
+    def bundle():
+        return subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", "main.c", "last.c"],
+                              cwd=tmp_path, text=True, capture_output=True, timeout=15,
+                              env=dict(os.environ, BUNDLE_EXTRA_SRC_TRACE="1"))
+
+    result = bundle()
+    assert result.returncode != 0
+    assert "last.c -> loop.h -> last.c" in result.stderr
+    assert all((tmp_path / name).read_text() == body for name, body in files.items())
+    (tmp_path / "loop.h").write_text('#include "shared.h"\n')
+    result = bundle()
+    assert result.returncode == 0, result.stderr
+    scans = [line for line in result.stderr.splitlines() if line.startswith("scan ")]
+    assert scans == ["scan main.c", "scan first.h", "scan shared.h", "scan second.h",
+                     "scan last.c", "scan loop.h"]
+    assert result.stdout.splitlines()[:-1] == [
+        "patched shared.h", "patched first.h", "patched second.h", "patched main.c",
+        "patched loop.h", "patched last.c",
+    ]
+    assert (tmp_path / "main.c").read_text().count("#define SHARED 1") == 2
+
+
 def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
     """Generate a toolchain-neutral dispatcher for both argument formats."""
     tclsh = shutil.which("tclsh") or shutil.which("jimsh")

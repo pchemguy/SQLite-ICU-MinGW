@@ -1,4 +1,4 @@
-"""Offline Windows integration tests for the stock dependency stages."""
+"""Offline Windows integration tests for dependency and extension staging."""
 
 import os
 from pathlib import Path
@@ -13,6 +13,10 @@ import pytest
 
 STOCK = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="executes Windows CMD and tar")
+COPY = "copy_here.tcl"
+PATCH = "patch_sqlite_misc_autoext.tcl"
+BUNDLE = "bundle_extra_src.tcl"
+ADAPT = "patch_sqlite_vec1.tcl"
 
 
 @pytest.fixture
@@ -36,20 +40,105 @@ def stage(tmp_path):
     return run
 
 
-@pytest.mark.parametrize("status", [37, -1073741571], ids=["ordinary", "stack-overflow"])
-def test_stock_patch_reports_silent_exit(stage, tmp_path, status):
-    """Use a silent process stub for Jim and preserve the signed Windows exit code."""
-    sqlite = tmp_path / "sqlite"
-    (sqlite / "ext/misc").mkdir(parents=True)
-    tools = sqlite / "tool"
+@pytest.fixture
+def staging_tools(tmp_path):
+    """Run the actual staging batch file with silent, traceable stand-ins for Jim."""
+    tools = tmp_path / "staging tools"
     tools.mkdir()
-    (tools / "cp.tcl").touch()
-    (tools / "patch_sqlite_misc_autoext.tcl").write_text(f"raise SystemExit({status})\n")
-    result = stage("EXTRA_SRC_STOCK", TCLSH_CMD=sys.executable, TOOLDIR=str(tools),
-                   TSRC=str(tmp_path), ERROR="[ERROR]")
+    shutil.copyfile(STOCK / "tool/stage_sources.bat", tools / "stage_sources.bat")
+    for script in (COPY, PATCH, BUNDLE, ADAPT):
+        (tools / script).write_text("""
+import os
+from pathlib import Path
+name = Path(__file__).name
+with (Path(os.environ["OUT"]) / "trace").open("a") as trace:
+    print(name, file=trace)
+if name == os.environ.get("FAIL_SCRIPT"):
+    raise SystemExit(int(os.environ["FAIL_CODE"]))
+""")
+    (tmp_path / "sqlite/ext/misc").mkdir(parents=True)
+    target = tmp_path / "tsrc"
+    target.mkdir()
+    return dict(TCLSH_CMD=sys.executable, TOOLDIR=str(tools), TSRC=str(target), ERROR="[ERROR]")
+
+
+@pytest.mark.parametrize("owner,script,step", [
+    ("ext/misc", COPY, "Copy MISC_EXT"),
+    ("ext/misc", PATCH, "Patch MISC_EXT"),
+    ("ext/misc", BUNDLE, "Bundle MISC_EXT"),
+    ("sqlite_ext_infoschema.bat", COPY, "Copy MISC_EXT"),
+    ("sqlite_ext_icuex.bat", PATCH, "Patch MISC_EXT"),
+    ("sqlite_ext_pblob.bat", PATCH, "Patch MISC_EXT"),
+    ("sqlite_ext_regexpmatches.bat", BUNDLE, "Bundle MISC_EXT"),
+    ("sqlite_ext_vec1.bat", ADAPT, "Stage Vec1"),
+    ("sqlite_ext_vec1.bat", PATCH, "Register Vec1"),
+])
+@pytest.mark.parametrize("status", [37, -1073741571], ids=["ordinary", "stack-overflow"])
+def test_stage_reports_silent_exit(stage, staging_tools, tmp_path, owner, script, step, status):
+    """Preserve the original status through the hook and driver. Stop on failure."""
+    sequence = [COPY, PATCH, BUNDLE]
+    label = "EXTRA_SRC_STOCK"
+    if owner != "ext/misc":
+        label = "EXTRA_SRC_THIRD"
+        shutil.copyfile(STOCK / owner, tmp_path / owner)
+        (tmp_path / "download_file.bat").write_text("@exit /b 0\n")
+        switch = Path(owner).stem.removeprefix("sqlite_ext_").upper()
+        staging_tools["SQLITE_ENABLE_" + switch] = "1"
+        if switch == "VEC1":
+            sequence = [ADAPT, PATCH]
+            staging_tools["VEC1_AVX2"] = "0"
+        if switch == "PBLOB":
+            headers = tmp_path / "FP16-master/include"
+            headers.mkdir(parents=True)
+            (headers / "fp16.h").touch()
+            (tmp_path / "extract_archive.bat").write_text("@exit /b 0\n")
+    result = stage(label, **staging_tools, FAIL_SCRIPT=script, FAIL_CODE=str(status))
     assert result.returncode & 0xffffffff == status & 0xffffffff
-    assert "Patch MISC_EXT failed" in result.stderr and str(status) in result.stderr
-    assert "Bundle MISC_EXT" not in result.stdout
+    assert f"{step} failed" in result.stderr and str(status) in result.stderr
+    assert owner in result.stderr and script in result.stderr
+    assert (tmp_path / "trace").read_text().splitlines() == sequence[:sequence.index(script) + 1]
+
+
+@pytest.mark.parametrize("missing", ["source", "staging"])
+def test_bad_working_directory_stops_before_relative_input(stage, staging_tools, tmp_path, missing):
+    if missing == "source":
+        (tmp_path / "sqlite/ext/misc").rmdir()
+    else:
+        staging_tools["TSRC"] = str(tmp_path / "missing")
+    result = stage("EXTRA_SRC_STOCK", **staging_tools)
+    assert result.returncode != 0 and "cannot enter" in result.stderr.lower()
+    trace = tmp_path / "trace"
+    if missing == "source":
+        assert not trace.exists()
+    else:
+        assert trace.read_text().splitlines() == [COPY]
+
+
+def test_stock_stage_real_tools(stage, tmp_path):
+    """Exercise the CMD argument lists and Tcl tools with local sources only."""
+    jim = STOCK / "out/build/jimsh0.exe"
+    exe = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not exe:
+        pytest.skip("requires built jimsh0.exe or tclsh")
+    source = tmp_path / "sqlite/ext/misc"
+    source.mkdir(parents=True)
+    target = tmp_path / "target sources"
+    target.mkdir()
+    names = ("compress csv decimal fuzzer noop prefixes regexp remember rot13 "
+             "series sha1 shathree sqlar uint uuid").split()
+    for name in names:
+        (source / f"{name}.c").write_text(
+            '#include "sqlite3.h"\n'
+            f'int sqlite3{name.title()}Init(sqlite3 *db){{return 0;}}\n'
+        )
+    for _ in range(2):
+        result = stage("EXTRA_SRC_STOCK", TCLSH_CMD=exe, TOOLDIR=str(STOCK / "tool"),
+                       TSRC=str(target), ERROR="[ERROR]")
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert (target / "misc_ext_init.c").read_text().count("rc = sqlite3") == len(names)
+        for name in names:
+            assert '#include "sqlite3.h"' in (source / f"{name}.c").read_text()
+            assert "sqlite public header already supplied" in (target / f"{name}.c").read_text()
 
 
 def test_extract_relative_paths_without_changing_cwd(tmp_path):

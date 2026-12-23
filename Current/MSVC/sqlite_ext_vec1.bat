@@ -8,6 +8,7 @@
 :: OUTPUT:  Set STATIC_EXTRA=1 for the dispatcher. Select VEC1_OBJS once for
 ::          both TLIBS and the prerequisites in tool\vec1.msc. Append the
 ::          initializer guard to OPT_XTRA and the fragment to STATIC_RULES.
+::          On a Tcl failure, report and return the original signed exit code.
 :: ============================================================================
 
 if not defined SQLITE_ENABLE_VEC1 set "SQLITE_ENABLE_VEC1=1"
@@ -32,9 +33,20 @@ if "%VEC1_AVX2%"=="1" if /i not "%VSCMD_ARG_TGT_ARCH%"=="x86" if /i not "%VSCMD_
 )
 
 echo %INFO% Staging static Vec1 with VEC1_AVX2=%VEC1_AVX2%.
-cd /d "%TSRC%" || exit /b 1
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_vec1.tcl" "%SQLITEDIR%\ext\vec1\vec1.c" "%TSRC%\vec1.c" || exit /b 1
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" vec1.c || exit /b 1
+cd /d "%TSRC%" || (
+    echo %ERROR% "%~nx0" cannot enter "%TSRC%" to stage Vec1. 1>&2
+    exit /b 1
+)
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_vec1.tcl" "%SQLITEDIR%\ext\vec1\vec1.c" "%TSRC%\vec1.c"
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% Stage Vec1 failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_vec1.tcl" with exit code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" vec1.c
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% Register Vec1 failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" with exit code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
 
 rem Only the dispatcher belongs in EXTRA_SRC. vec1.msc compiles vec1.c.
 

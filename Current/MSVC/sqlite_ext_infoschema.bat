@@ -21,7 +21,8 @@ if "%SQLITE_ENABLE_INFOSCHEMA%"=="0" (
 )
 
 call :INFOSCHEMA_DOWNLOAD || exit /b !ERRORLEVEL!
-call :EXTRA_SRC_THIRD     || exit /b !ERRORLEVEL!
+call :EXTRA_SRC_THIRD
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %WARN% Completed SQLite Info Schema preparation.
@@ -82,19 +83,8 @@ set SOURCES=^
 set MISC_EXT=^
     "infoschema.c"
 
-echo %INFO% ========== Copy MISC_EXT ===========
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %SOURCES% "%TSRC%" || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Patch MISC_EXT ===========
-cd /d "%TSRC%"
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
-
-echo:
-
-echo %INFO% ========== Bundle MISC_EXT ===========
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
+call "%TOOLDIR%\stage_sources.bat" "%~nx0"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
 

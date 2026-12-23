@@ -12,6 +12,10 @@
 ::   project extensions via sqlite_ext_* hooks, DLL export/import-library
 ::   generation, and final artifact collection.
 ::
+::   tool\stage_sources.bat checks copies, patches and include expansion for
+::   each amalgamated group. Tcl failures report the stage, caller, script
+::   and signed exit code before the build stops.
+::
 ::   Static hooks set STATIC_EXTRA=1 to request the dispatcher and append
 ::   their own link inputs to TLIBS. Both build calls pass STATIC_RULES
 ::   after SQLite's Makefile.msc so each fragment can add prerequisites
@@ -93,14 +97,17 @@ if "%USE_ICU%"=="1" (
 call :SQLITE_BUILD_INIT       || exit /b !ERRORLEVEL!
 
 if "%SQLITE_EXTRA%"=="1" (
-    call :EXTRA_SRC_STOCK     || exit /b !ERRORLEVEL!
+    call :EXTRA_SRC_STOCK
+    if not "!ERRORLEVEL!"=="0" exit /b !ERRORLEVEL!
 )
 
 if "%USE_EXTRAS%"=="1" (
-    call :EXTRA_SRC_THIRD     || exit /b !ERRORLEVEL!
+    call :EXTRA_SRC_THIRD
+    if not "!ERRORLEVEL!"=="0" exit /b !ERRORLEVEL!
 )
 
-call :SQLITE_BUILD %*         || exit /b !ERRORLEVEL!
+call :SQLITE_BUILD %*
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :COLLECT_BINARIES
 
 echo:
@@ -512,7 +519,7 @@ set "SECTION=ZLIB_BUILD"
 echo:
 if not exist "%ZLIBDIR%\zlib1.dll" (
     echo %INFO% ===== Building ZLIB =====
-    cd /d "%SQLITEDIR%"
+    cd /d "%SQLITEDIR%" || exit /b !ERRORLEVEL!
     nmake /nologo "TOP=%SQLITEDIR%" "ZLIBLIB=all" /f "%SQLITE_MAKEFILE%" zlib
     set "EXIT_STATUS=!ERRORLEVEL!"
     if "!EXIT_STATUS!"=="0" (
@@ -688,7 +695,10 @@ set OPT_XTRA=%OPT_XTRA%      ^
     -DSQLITE_ENABLE_UINT     ^
     -DSQLITE_ENABLE_UUID
 
-cd /d "%SQLITEDIR%\ext\misc"
+cd /d "%SQLITEDIR%\ext\misc" || (
+    echo %ERROR% Cannot enter "%SQLITEDIR%\ext\misc" to copy stock sources. 1>&2
+    exit /b 1
+)
 
 set MISC_EXT=^
     "compress.c"  ^
@@ -707,23 +717,9 @@ set MISC_EXT=^
     "uint.c"      ^
     "uuid.c"
 
-echo %INFO% ========== Copy MISC_EXT ===========
-"%TCLSH_CMD%" "%SQLITEDIR%\tool\cp.tcl" %MISC_EXT% "%TSRC%" || exit /b !ERRORLEVEL!
-
-echo:
-echo %INFO% ========== Patch MISC_EXT ===========
-echo:
-cd /d "%TSRC%" || exit /b !ERRORLEVEL!
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" %MISC_EXT%
-if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% Patch MISC_EXT failed. "%TCLSH_CMD%" exited with code %ERRORLEVEL%. 1>&2
-    exit /b %ERRORLEVEL%
-)
-
-echo:
-echo %INFO% ========== Bundle MISC_EXT ===========
-echo:
-"%TCLSH_CMD%" "%TOOLDIR%\bundle_extra_src.tcl" %MISC_EXT% || exit /b !ERRORLEVEL!
+set SOURCES=%MISC_EXT%
+call "%TOOLDIR%\stage_sources.bat" "ext/misc"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 echo:
 echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
@@ -764,7 +760,8 @@ set "SECTION=EXTRA_SRC_THIRD"
 
 for %%P in ("%~dp0sqlite_ext_*") do (
     echo %INFO% ========== Processing "%%~P" ==========
-    call "%%~P" || exit /b !ERRORLEVEL!
+    call "%%~P"
+    if not "!ERRORLEVEL!"=="0" exit /b !ERRORLEVEL!
 )
 
 set "NEED_DISPATCHER="
@@ -805,7 +802,8 @@ if not "%ERRORLEVEL%"=="0" (
 
 :: ----- Replace sqlite3.def -----
 
-call :SQLITE_EXPORTS || exit /b !ERRORLEVEL!
+call :SQLITE_EXPORTS
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
 nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% %*
 if not "%ERRORLEVEL%"=="0" (
@@ -836,13 +834,18 @@ exit /b 0
 
 :: Capture dumpbin separately so its failure cannot be masked by a pipe.
 :: Both temporary files are truncated, including after an interrupted run.
+:: Only install the DEF after the parser has flushed its redirected output.
 
 set "SECTION=SQLITE_EXPORTS"
 
 dumpbin /linkermember:2 "%BUILDDIR%\libsqlite3.lib" >"%BUILDDIR%\exports.txt" || exit /b !ERRORLEVEL!
 "%TCLSH_CMD%" "%TOOLDIR%\generate_exports.tcl" ^
               <"%BUILDDIR%\exports.txt" ^
-              >"%BUILDDIR%\sqlite3.def.tmp" || exit /b !ERRORLEVEL!
+              >"%BUILDDIR%\sqlite3.def.tmp"
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% SQLITE_EXPORTS failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\generate_exports.tcl" with exit code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
 move /Y "%BUILDDIR%\sqlite3.def.tmp" "%BUILDDIR%\sqlite3.def" >nul || exit /b !ERRORLEVEL!
 del /Q "%BUILDDIR%\exports.txt"
 

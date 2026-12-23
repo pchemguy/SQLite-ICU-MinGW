@@ -405,7 +405,9 @@ Reusing a cache avoids downloading different source bytes. It does not reproduce
 
 ### Exit status
 
-Most stages stop on a nonzero status. A dispatched diagnostic returns `100` and ends the build before downloads. Normal completion returns `0`, but [artifact collection](#packaged-artifacts) is best effort. A missing output or failed copy does not necessarily change that status.
+Most stages stop on a nonzero status. A dispatched diagnostic returns `100` and ends the build before downloads. Normal completion returns `0`, but [artifact collection](#packaged-artifacts) is best effort. A missing output or failed copy during collection does not necessarily change that status.
+
+If a source-preparation or export script exits silently, the batch file reports the failed step, the caller, the interpreter, the Tcl script and the signed exit code on stderr. The build stops with that code. The driver checks for any nonzero value because a Windows process failure can return a negative code.
 
 ## Build internals
 
@@ -641,15 +643,18 @@ With `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` selects the following 15 modules from 
 
 ### Source-preparation tools
 
-SQLite’s `jimsh0.exe` runs these [harness Tcl tools](tool/) on the target sources.
+The driver and the four project hooks that add sources to the amalgamation call [`stage_sources.bat`](tool/stage_sources.bat). The caller supplies the input paths in `SOURCES` and the corresponding basenames in `MISC_EXT`. The batch helper runs the copier, changes to `%TSRC%`, then runs the initializer patcher and the bundler. Each step must succeed before the next starts. The Vec1 hook runs its own adapter and the same initializer patcher.
+
+SQLite’s `jimsh0.exe` runs the following tools.
 
 | Tool | Working directory and arguments | Result |
 |---|---|---|
+| [`copy_here.tcl`](tool/copy_here.tcl) | Pass `--files-to "%TSRC%"` followed by one or more literal file paths. Relative paths resolve from the caller’s working directory. | Copies each source in binary mode to an existing directory and checks the staged byte count before installation. |
 | [`patch_sqlite_vec1.tcl`](tool/patch_sqlite_vec1.tcl) | Pass the upstream source path and the output path. Absolute paths work from any directory. | Stages a fresh `tsrc\vec1.c` for [static dispatch](#tcl-adapter-and-per-connection-dispatch). |
 | [`patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl) | Run from `tsrc` with the staged C filenames. | Adapts or recognizes initializers and writes `misc_ext_init.c` in the current directory, preserving earlier registrations. |
 | [`bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) | Run from `tsrc` with bare C or header filenames. | Resolves local includes from `tsrc` and rewrites staged files in place, dependencies first. |
 
-All three tools locate [`file_utils.tcl`](tool/file_utils.tcl) beside their own script. **Copy the helper with the scripts** into any custom `TOOLDIR`. They convert backslashes in `[info script]` before calling Jim’s `file dirname`, so helper lookup is independent of the working directory.
+Keep `stage_sources.bat`, the four Tcl scripts and [`file_utils.tcl`](tool/file_utils.tcl) together in `TOOLDIR`. Each Tcl script converts backslashes in `[info script]` before calling Jim’s `file dirname`, so it can find the helper from any working directory.
 
 Pass the initializer patcher one or more regular files staged in `tsrc`. Quote an existing filename containing spaces as a single argument. The patcher treats an argument that does not name an existing file as a space-separated list of simple filenames. It identifies a source by its staged path, so two hooks that overwrite the same path with the same initializer and guard look like a single hook running twice.
 
@@ -687,10 +692,10 @@ A retry is valid only when the staged path, symbol and guard all match. The patc
 #### File staging and recovery
 
 1. If the Vec1 output exists, the adapter compares both complete normalized paths, folding Windows case and slash differences. It rejects an alias of the upstream file before opening an output. A clean build can create a new destination without asking Jim to normalize a missing file.
-2. `with_staged_file` reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation. It skips occupied names and needs no `pid` command. After the writer finishes, the helper flushes and closes the channel before installation. A failed write leaves the previous file in place.
+2. `with_staged_file` reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation. It skips occupied names and needs no `pid` command. After the writer finishes, the helper flushes and closes the channel. For a binary copy, it compares the closed file’s size with the source size recorded before copying. A write error or size mismatch stops installation and leaves the previous file in place.
 3. A fresh file needs one rename. For an existing file, Windows Jim removes the target of a forced rename before attempting the move. The helper therefore reserves a backup such as `vec1.c.0.tmp.orig`, moves the original there, and installs the staged file without forcing the rename. Success removes the backup. Failure restores it. If restoration also fails, the error names the retained backup. Recover that file before retrying.
 
-Recovery applies to each file individually. If a later installation fails, earlier replacements remain in place. An interrupted process or concurrent writers can still require manual recovery. Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. [`copy_here.tcl`](tool/copy_here.tcl) stages a complete file or directory before moving an existing destination aside and uses the same rollback procedure. [`generate_exports.tcl`](tool/generate_exports.tcl) reads and writes streams and has no file replacement step.
+Recovery applies to each file individually. If a later installation fails, earlier replacements remain in place. An interrupted process or concurrent writers can still require manual recovery. Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. Without `--files-to`, `copy_here.tcl` accepts paths and glob patterns, stages each file or directory in the current directory and uses the same rollback procedure. [`generate_exports.tcl`](tool/generate_exports.tcl) reads and writes streams and has no file replacement step.
 
 ### How extensions enter the amalgamation
 
@@ -698,9 +703,9 @@ The batch entry point `:MAIN` coordinates the build. Both compilation paths shar
 
 The driver processes the `ext/misc` modules first, then calls the project hooks. Each uses the [source-preparation tools](#source-preparation-tools) in the following order.
 
-1. **Stage the sources.** The `ext/misc` stage and ordinary project hooks use SQLite’s `tool\cp.tcl` under `out\build\jimsh0.exe` to copy files into `tsrc`. The Vec1 hook runs its adapter before registration.
+1. **Stage the sources.** The [staging helper](#source-preparation-tools) copies each selected `ext/misc` or project source into `tsrc` under its original basename. The Vec1 hook runs its adapter before registration.
 2. **Register the initializers.** The patcher [adapts loadable entry points](#converting-a-loadable-entry-point) or recognizes existing core definitions. It merges the [initializer names and guards](#initializer-names-and-collisions) into `misc_ext_init.c`.
-3. **Bundle local includes for amalgamated sources.** The bundler inlines literal includes that resolve locally in `tsrc`. Bare `sqlite3.h` and `sqlite3ext.h` become comments. Ordinary nonlocal includes remain for the compiler. Separately compiled sources skip this step.
+3. **Bundle local includes for amalgamated sources.** The bundler scans the entire include graph and checks for cycles before rewriting any file. It keeps both walks in Tcl arrays so deep include chains do not consume Jim’s call stack. It expands local headers before their parents and inlines them at each include site. Bare `sqlite3.h` and `sqlite3ext.h` become comments. Ordinary nonlocal includes remain for the compiler. Separately compiled sources skip this step.
 
 | Order | What determines it | Effect |
 |---|---|---|
@@ -777,7 +782,7 @@ Keep separately compiled sources such as `vec1.c` out of `EXTRA_SRC`. Including 
    nmake /nologo "EXTRA_SRC=%EXTRA_SRC%" "TOP=%SQLITEDIR%" /f "%SQLITE_MAKEFILE%" %STATIC_RULES% sqlite3.def
    ```
 
-2. **Replace `sqlite3.def`.** `:SQLITE_EXPORTS` captures `dumpbin /linkermember:2 libsqlite3.lib` output in `exports.txt` and passes it to [generate_exports.tcl](tool/generate_exports.tcl) using the existing `jimsh0.exe`. The parser accepts names matching `[A-Za-z0-9]+_[A-Za-z0-9_]*` or `sqlite3[0-9A-Za-z]+Init`, including custom extension symbols. It strips an optional leading underscore and numeric `@N` suffix, then sorts and deduplicates the names. Matching and sorting are case-sensitive. The harness writes the list with an `EXPORTS` header to `sqlite3.def.tmp` and moves that file over `sqlite3.def`.
+2. **Replace `sqlite3.def`.** `:SQLITE_EXPORTS` captures `dumpbin /linkermember:2 libsqlite3.lib` output in `exports.txt` and passes it to [generate_exports.tcl](tool/generate_exports.tcl) using the existing `jimsh0.exe`. The parser accepts names matching `[A-Za-z0-9]+_[A-Za-z0-9_]*` or `sqlite3[0-9A-Za-z]+Init`, including custom extension symbols. It strips an optional leading underscore and numeric `@N` suffix, then sorts and deduplicates the names. Matching and sorting are case-sensitive. The parser writes the `EXPORTS` header and symbol list to redirected stdout, then calls `flush stdout` to detect buffered write errors. The driver moves `sqlite3.def.tmp` over `sqlite3.def` only after the parser exits successfully.
 3. **Run the requested build.** The final NMake invocation uses the same prepared sources. Here, `%*` is the target or options passed to the main batch file. With no arguments, NMake uses its default target.
 
    ```cmd
@@ -790,7 +795,7 @@ Keep separately compiled sources such as `vec1.c` out of `EXTRA_SRC`. Including 
    lib /def:"%BUILDDIR%\sqlite3.def" /out:"%BUILDDIR%\sqlite3.lib" /machine:%VSCMD_ARG_TGT_ARCH%
    ```
 
-Both temporary files are opened for overwrite, not append. A failed `dumpbin`, a missing `sqlite3_open` in the parsed list, or a failed definition replacement aborts the build before the final NMake and import-library steps. Temporary files left by an interrupted run are not reused. The required core symbol checks the parser output. It cannot validate the whole ABI.
+Each run opens both temporary files for overwrite. A failed `dumpbin`, a missing `sqlite3_open` in the parsed list, a failed flush or a failed definition replacement aborts the build before the final NMake and import-library steps. Temporary files left by an interrupted run are not reused. The required core symbol checks the parser output. It cannot validate the whole ABI.
 
 **x86 and x64.** `_sqlite3_open` and `sqlite3_open` both normalize to `sqlite3_open`, following the decoration handling of [SQLite’s own export rule](https://github.com/sqlite/sqlite/blob/915d9c4acea4a9036d1df7dcf9e8bd747ba726c4/Makefile.msc#L1872-L1876) without restricting exports to SQLite’s built-in API prefixes. Test the linked DLL to verify the intended ABI. Before distributing either architecture, open a matching MSVC developer prompt and use `dumpbin /exports out\bin\sqlite3.dll` to check for `sqlite3_open` and the expected custom exports, then link and run a matching-architecture client using the packaged import library and DLL. See [Harness tests](#harness-tests).
 
@@ -820,7 +825,11 @@ Suppose `alpha.c` sits beside the driver, includes `sqlite3.h`, and defines `int
 if "%SQLITE_ENABLE_ALPHA%"=="0" exit /b 0
 cd /d "%TSRC%" || exit /b 1
 copy /y "%~dp0alpha.c" alpha.c >nul || exit /b 1
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c || exit /b 1
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% Register alpha failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" with exit code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
 set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ALPHA"
 set "STATIC_EXTRA=1"
 set "TLIBS=%TLIBS% alpha.lo"
@@ -849,7 +858,7 @@ During `:EXTRA_SRC_THIRD`, [`sqlite_ext_vec1.bat`](sqlite_ext_vec1.bat) validate
 
 #### Tcl adapter and per-connection dispatch
 
-The hook runs these commands from `%TSRC%` using the driver’s variables. The first reads the original source on every invocation and checks the upstream initializer and CPU detection code. An unsupported layout stops the hook before it replaces `out\build\tsrc\vec1.c`. The second registers the staged `sqlite3Vec1Init(sqlite3*)` with the shared dispatcher.
+The hook runs these commands from `%TSRC%` using the driver’s variables and checks the exit code after each command. The first reads the original source on every invocation and checks the upstream initializer and CPU detection code. An unsupported layout stops the hook before it replaces `out\build\tsrc\vec1.c`. The second registers the staged `sqlite3Vec1Init(sqlite3*)` with the shared dispatcher.
 
 ```cmd
 "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_vec1.tcl" "%SQLITEDIR%\ext\vec1\vec1.c" "%TSRC%\vec1.c"
@@ -905,10 +914,11 @@ python -m pytest tests
 | What you want to verify | How to check it |
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks, and project-hook selection. No test in this suite substitutes for building and loading your target DLL. |
+| Source preparation in CMD | `python -m pytest -q -rs tests/test_dependency_staging.py -k "stock_stage or reports_silent_exit or bad_working_directory"` exercises the stock source list, ordinary and negative exit codes, and directory failures. The stock run uses Jim or Tcl with local fixture sources. The failure tests substitute silent processes for Jim. |
 | Static hook interface | The portable checks in [test_vec1.py](tests/test_vec1.py) cover both NMake calls, the dispatcher flag, and the Vec1 prerequisites. On Windows, `python -m pytest -q tests/test_vec1.py -k native_vec1_hook` runs the hook in CMD with Jim or Tcl. It checks the x64 default, scalar override, and disabled mode, including preservation of existing `TLIBS` and `STATIC_RULES` entries. These hook checks need neither the SQLite ZIP nor a compiler. |
 | Initializer conversion | `python -m pytest -q -rs tests/test_autoext.py` checks that comments and registration calls following `(void)pzErrMsg;` survive on the same line or the next line. It also covers definition matching, wrapper arguments, repeated inputs, reserved paths and rejection of invalid or conflicting groups before installation. It uses bootstrap Jim when available or falls back to `tclsh`. |
-| Tcl staging and recovery | `python -m pytest -q -rs tests/test_file_utils.py tests/test_vec1.py -k "not native"` uses `out\build\jimsh0.exe` when available. Otherwise, it uses `tclsh` on `PATH`. It covers backslash aliases, missing `pid`, occupied siblings, failed writes and renames, retained backups, and standalone copy and replacement tools. |
-| Export parsing | `python -m pytest -q -rs tests/test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
+| Tcl staging and recovery | `python -m pytest -q -rs tests/test_file_utils.py tests/test_vec1.py -k "not native"` uses `out\build\jimsh0.exe` when available. Otherwise, it uses `tclsh` on `PATH`. It covers backslash aliases, missing `pid`, occupied siblings, failed writes and renames, short copies, deep include cycles, retained backups, and standalone copy and replacement tools. |
+| Export parsing | `python -m pytest -q -rs tests/test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists and an injected final flush failure using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
 | Native Vec1 command | Run `python -m pytest -q -rs tests/test_vec1.py` in initialized x86 and x64 prompts. |
 | Native Vec1 prerequisites | [test_vec1.py](tests/test_vec1.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Use a space-free temporary directory. Each configuration has a fresh build base. Native cases skip without the toolchain or ZIP. |
 | Native Vec1 coverage | Cases cover dual Vec1 with `alpha`, scalar Vec1 alone, disabled Vec1, and `alpha` with the Vec1 hook and fragment removed. Tests check the selected object files, CLI queries, archive symbols, the generated `sqlite3.def`, and two connections per static or import-library client. Both `alpha` cases also check that the archive retains an object inherited through `TLIBS`. [Inspect the final SQLite DLL separately](#verify-vec1) with `dumpbin /exports`. |
