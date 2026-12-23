@@ -120,20 +120,23 @@ def test_icu_machine(preflight, tmp_path, dircmd):
 def test_vs_discovery_preserves_caller(tmp_path, dircmd):
     """Resolve only direct VS children without changing the caller's DIR options."""
     relative = Path("VC/Auxiliary/Build/vcvars64.bat")
-    script = tmp_path / "Microsoft Visual Studio/2022/BuildTools" / relative
+    script = tmp_path / "Program Files/Microsoft Visual Studio/2022/BuildTools" / relative
     script.parent.mkdir(parents=True)
     script.touch()
     probe = tmp_path / "discover.bat"
+    # Set both search roots inside CMD, after startup, relative to the probe.
     probe.write_bytes(
         b'@echo off\r\nsetlocal EnableExtensions EnableDelayedExpansion\r\n'
+        b'set "ProgramFiles=%~dp0Program Files"\r\n'
+        b'set "ProgramFiles(x86)=%~dp0Program Files (x86)"\r\n'
+        b'set "_VCVARS="\r\n'
         b'set "VCVARS64=VC\\Auxiliary\\Build\\vcvars64.bat"\r\n'
         b'call :MSVS_LOCATIONS || exit /b 1\r\n'
         b'echo found=[%_VCVARS%]\r\necho preserved=[%DIRCMD%]\r\nexit /b 0\r\n'
         + (STOCK / "msbuild.bat").read_bytes())
-    # Match the uppercase key in os.environ so the override replaces the host path.
     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", probe.name],
-                            env=dict(os.environ, PROGRAMFILES=str(tmp_path), DIRCMD=dircmd),
+                            env=dict(os.environ, DIRCMD=dircmd),
                             cwd=tmp_path, text=True, capture_output=True, timeout=15)
-    assert result.returncode == 0, result.stdout
+    assert result.returncode == 0, (result.stdout, result.stderr)
     assert f"found=[{script}]" in result.stdout
     assert f"preserved=[{dircmd}]" in result.stdout
