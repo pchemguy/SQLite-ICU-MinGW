@@ -3,12 +3,22 @@
 :: SCRIPT:  stage_sources.bat
 :: PURPOSE: Stage one group of amalgamated sources for the driver or a hook.
 :: USAGE:   call "%TOOLDIR%\stage_sources.bat" "caller" GUARD "source" ...
-:: INPUT:   Each guard suffix belongs to the following source. TSRC exists.
+:: ARGS:    %1  Caller name used for source ownership and diagnostics.
+::              Use "ext/misc" for stock sources or "%~nx0" in a hook.
+::          %2  Guard suffix for the following source's initializer.
+::              Use ROT for SQLITE_ENABLE_ROT.
+::          %3  Literal C source path, absolute or relative to the caller's
+::              working directory. The staged copy keeps the basename.
+::          Supply one or more GUARD "source" pairs after the caller name.
+:: INPUT:   TSRC points to an existing staging directory.
 ::          TCLSH_CMD and TOOLDIR select Jim and its companion tools.
 :: OUTPUT:  Reserve staged basenames for this caller. Copy the group and check
 ::          all guards against their own initializers before patching. Bundle
 ::          the staged files. Publish the same guards and paths to OPT_XTRA and
 ::          EXTRA_SRC only on success. Preserve Jim's signed exit status.
+:: EXAMPLE: Stage two stock extensions from SQLite's ext\misc directory.
+::          call "%TOOLDIR%\stage_sources.bat" "ext/misc" CSV "csv.c" ROT "rot13.c"
+::          if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 :: ============================================================================
 
 setlocal EnableExtensions EnableDelayedExpansion
