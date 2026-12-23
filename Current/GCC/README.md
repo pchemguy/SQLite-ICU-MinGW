@@ -48,6 +48,16 @@ The helper installs only the missing packages from this table for the selected f
 
 ## Presets and extensions
 
+Use `--preset` to select one of the four [build presets](#presets-and-switches). See [Project extension hooks](#project-extension-hooks) for the five hook scripts and [Static Vec1 integration](#static-vec1-integration) for the Vec1 adapter and GNU Make rules.
+
+| Harness component | Files and roles |
+|---|---|
+| Core | [`sqlite_build.sh`](./sqlite_build.sh) configures and builds SQLite, runs smoke checks, and publishes the package. [`tool/build_root.sh`](./tool/build_root.sh) locks the output directory and checks for conflicting paths before claiming it. |
+| [System dependencies](#system-dependencies) | [`tool/dependencies.sh`](./tool/dependencies.sh) checks for ICU and zlib when required and installs missing packages through APT or DNF. |
+| [Downloads and extraction](#source-cache) | [`tool/sources.sh`](./tool/sources.sh) caches downloads, unpacks ZIP archives, and registers extension sources and Make fragments. |
+| [Source preparation](#source-preparation-and-registration) | [`tool/patch_sqlite_misc_autoext.tcl`](./tool/patch_sqlite_misc_autoext.tcl) adapts initializers and generates the dispatcher. [`tool/bundle_extra_src.tcl`](./tool/bundle_extra_src.tcl) inlines local headers. Both use [`tool/file_utils.tcl`](./tool/file_utils.tcl) for path checks and staged writes. |
+| [Optional Conda wrapper](#use-the-build-from-conda-python) | [`sqlite_build_conda.sh`](./sqlite_build_conda.sh) runs the native build, installs the shared library in a local Conda prefix, and verifies it from Python. Bootstrap files are in [`tool/conda_env/`](./tool/conda_env/). |
+
 ### Presets and switches
 
 | `--preset` | Upstream ICU | `ext/misc` modules | Project hooks | Required development packages beyond the toolchain |
