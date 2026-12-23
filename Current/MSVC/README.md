@@ -4,7 +4,7 @@ This project provides a customizable SQLite build harness for Windows. [sqlite_m
 
 **Feature highlights**
 
-- **[Extended SQLite configuration](#presets-and-extensions).** All presets include FTS5 full-text search, STAT4 query planner statistics, session support, and resumable bulk updates. The default configuration also enables ICU-based Unicode processing.
+- **[Extended SQLite configuration](#presets).** All presets include FTS5 full-text search, STAT4 query planner statistics, session support, and resumable bulk updates. The default configuration also enables ICU-based Unicode processing.
 - **[Stock extension integration](#stock-sqlite-extensions).** The harness incorporates 15 modules from SQLite’s `ext/misc` directory directly into the amalgamation (`sqlite3.c`). They include CSV, decimal arithmetic, regular expressions, and `generate_series`.
 - **[Custom extension integration](#project-extension-hooks).** Four project hooks integrate ICUex, InfoSchema, PBLOB, and RegexpMatches into the amalgamation using the same source preparation and registration machinery. A fifth hook handles SQLite’s Vec1 extension separately.
 - **[Automatic extension initialization](#how-extensions-enter-the-amalgamation).** The harness adapts loadable extension entry points where necessary and generates a common dispatcher that initializes the selected extensions on every new database connection. Applications require no separate extension DLLs or explicit loading calls.
@@ -42,7 +42,7 @@ The four [preset launchers](#presets) call the same build driver. See [Project e
 
 | Harness component | Files and roles |
 |---|---|
-| Core | [`sqlite_msbuild.bat`](sqlite_msbuild.bat) coordinates the build and calls [`msbuild.bat`](msbuild.bat) to activate or verify MSVC. |
+| Core | [`sqlite_msbuild.bat`](sqlite_msbuild.bat) coordinates the build. It locates the [tool directory](#directory-layout) and calls [`msbuild.bat`](msbuild.bat) to activate or verify MSVC. |
 | Downloads and extraction | [`download_file.bat`](download_file.bat) fetches sources and dependencies. [`extract_archive.bat`](extract_archive.bat) uses Windows tar. [`extract_archive_7z.bat`](extract_archive_7z.bat) is the [optional 7-Zip alternative](#switching-to-7-zip). |
 | [Source preparation](#source-preparation-tools) | [`tool\stage_sources.bat`](tool/stage_sources.bat) runs [`tool\copy_here.tcl`](tool/copy_here.tcl), [`tool\patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl), and [`tool\bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) for amalgamated extensions. The Tcl scripts share [`tool\file_utils.tcl`](tool/file_utils.tcl). |
 | [DLL exports](#exports-and-import-library) | [`tool\generate_exports.tcl`](tool/generate_exports.tcl) converts `dumpbin` output into the export list for `sqlite3.def`. |
@@ -429,7 +429,7 @@ The [driver](sqlite_msbuild.bat) forwards its arguments with `call :MAIN %*` and
 
 ### Directory layout
 
-The main script’s directory is `PROJDIR`. It searches `tool\`, `tools\`, and `extra\` in order for `patch_sqlite_misc_autoext.tcl`. The first matching directory becomes `TOOLDIR`. Paths below are relative to `PROJDIR`.
+The driver sets `PROJDIR` to its own directory. It searches `tool\`, `tools\`, and `extra\` in order for `patch_sqlite_misc_autoext.tcl`. The first matching directory becomes `TOOLDIR`. The initializer patcher must therefore be present even for the bare preset. Paths below are relative to `PROJDIR`.
 
 | Location | What belongs there |
 |---|---|
@@ -443,6 +443,8 @@ The main script’s directory is `PROJDIR`. It searches `tool\`, `tools\`, and `
 | `out\include\`, `out\lib\import\`, `out\lib\static\` | Packaged headers, DLL link artifacts, and static library, respectively. See [Packaged artifacts](#packaged-artifacts) for filenames. |
 
 ### MSVC activation and environment verification
+
+When calling `msbuild.bat` independently, use a CMD session with command extensions and delayed expansion enabled (`cmd /e:on /v:on`). The SQLite driver enables both automatically.
 
 The driver clears `DIRCMD` in its local environment before preflight. Standalone `msbuild.bat` also isolates its Visual Studio and ICU directory lookups so inherited options such as `/s` cannot turn bare names into recursive paths. Toolchain activation remains available to the caller, and the caller’s `DIRCMD` is preserved.
 
@@ -823,7 +825,7 @@ Each run opens both temporary files for overwrite. A failed `dumpbin`, a missing
 With `USE_EXTRAS=1` (the default), `:EXTRA_SRC_THIRD` calls each hook with no arguments after `out\build\tsrc` is ready and before SQLite is built. Hooks still run when `SQLITE_EXTRA=0`.
 
 1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. `:EXTRA_SRC_THIRD` quotes the hook path. SQLite’s `Makefile.msc` still requires a space-free build base.
-2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources. Choose a basename unique across hooks and SQLite’s target tree. An extension named `main.c` would replace a core source. Reserve `misc_ext_init.c` for the dispatcher. Do not rely on the caller’s current working directory.
+2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources. Choose a basename unique across hooks and SQLite’s target tree. The staging helper rejects `main.c` because SQLite already owns that name in `tsrc`. Reserve `misc_ext_init.c` for the dispatcher. Do not rely on the caller’s current working directory.
 3. **Register the initializer.** For an amalgamated `demo.c` that defines `sqlite3_demo_init`, use `call "%TOOLDIR%\stage_sources.bat" "%~nx0" DEMO "%PROJDIR%\demo.c"`. Check the return code immediately. For static sources, run the [initializer patcher](#initializer-names-and-collisions) from `tsrc` as in the [example below](#add-an-independently-compiled-extension). Check `misc_ext_init.c` for the expected `SQLITE_ENABLE_*` guard and initializer call. The driver handles [dispatcher placement](#how-extensions-enter-the-amalgamation) for both paths.
 4. **Extend the build settings.** The staging helper appends the amalgamated paths and their guard definitions. Append any additional definitions to `OPT_XTRA`. For [static extensions](#static-extension-hooks), set `STATIC_EXTRA=1`, append the objects to `TLIBS`, and append the fragment’s `/f` argument to `STATIC_RULES`. Preserve the caller’s inputs and earlier hooks’ contributions. Leave the updated variables in the caller’s environment when the hook returns.
 

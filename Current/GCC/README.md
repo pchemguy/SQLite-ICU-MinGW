@@ -4,7 +4,7 @@ This project provides a customizable SQLite build harness for Linux. [sqlite_bui
 
 **Feature highlights**
 
-- **[Extended SQLite configuration](#presets-and-extensions).** All presets include FTS5 full-text search, STAT4 query planner statistics, session support, and resumable bulk updates. The default configuration also enables ICU-based Unicode processing.
+- **[Extended SQLite configuration](#presets-and-switches).** All presets include FTS5 full-text search, STAT4 query planner statistics, session support, and resumable bulk updates. The default configuration also enables ICU-based Unicode processing.
 - **[Stock extension integration](#project-and-stock-extension-checks).** The harness incorporates 15 modules from SQLite’s `ext/misc` directory directly into the amalgamation (`sqlite3.c`). They include CSV, decimal arithmetic, regular expressions, and `generate_series`.
 - **[Custom extension integration](#project-extension-hooks).** Four project hooks integrate ICUex, InfoSchema, PBLOB, and RegexpMatches into the amalgamation using the same source preparation and registration machinery. A fifth hook handles SQLite’s Vec1 extension separately.
 - **[Automatic extension initialization](#source-preparation-and-registration).** The harness adapts loadable extension entry points where necessary and generates a common dispatcher that initializes the selected extensions on every new database connection. Applications require no separate extension shared objects or explicit loading calls.
@@ -275,7 +275,7 @@ For absence checks, query the matching registry (`pragma_function_list`, `pragma
 
 Run the wrapper from Bash with a dedicated, writable, whitespace-free output path. The bundled bootstrap supports glibc-based x86-64 and AArch64 Linux. No prior activation is required. The wrapper targets `$OUT_DIR/conda` (default `./out/conda`) regardless of the active Conda prefix. To use another prefix, follow the [manual replacement procedure](#use-a-different-existing-conda-environment).
 
-The [wrapper](./sqlite_build_conda.sh) rebuilds the chosen preset and installs the resulting shared library into its local Conda prefix. These examples use the same root for both the build and its Python.
+The native driver does not install into Conda. The [wrapper](./sqlite_build_conda.sh) rebuilds the chosen preset and installs the resulting shared library into its local Conda prefix. These examples use the same root for both the build and its Python.
 
 ```bash
 root=./out
@@ -367,29 +367,31 @@ Use distinct `OUT_DIR` values to keep multiple builds. To reset the selected roo
 
 ### Build workflow
 
-The `main` function in [sqlite_build.sh](./sqlite_build.sh) dispatches the build stages. The driver owns the `ext/misc` module list and build settings. Project-specific filenames and SQL checks belong to the hooks.
+The stages below follow the `main` function in [sqlite_build.sh](./sqlite_build.sh). The driver owns the `ext/misc` module list and build settings. Project-specific filenames and SQL checks belong to the hooks.
 
-| Component | Responsibility |
+| Stage | Driver procedures and result |
 |---|---|
-| [Driver](./sqlite_build.sh) and [build-root helper](./tool/build_root.sh) | Select the preset and switches, resolve and lock the output root, then coordinate source preparation, compilation, and publication. |
-| [Dependency helper](./tool/dependencies.sh) and [source helpers](./tool/sources.sh) | Probe the selected development packages, queue and cache downloads, unpack archives, and record source names and feature macros for the driver. |
-| [Project hooks](#adding-a-hook) | Run after registration of the `ext/misc` modules, before downloads. Each hook checks its own switch and registers its sources, optional preparation callbacks, and smoke queries. Callbacks run after `make .target_source` only when the extensions [need staging](#recover-or-switch-builds). |
-| [Initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) and [include bundler](./tool/bundle_extra_src.tcl) | Work on the staged C files. The patcher generates the per-connection dispatcher. The bundler inlines local includes before Make builds the amalgamation. |
-| [Static extension hooks](#static-extension-hooks) | Select objects and register each extension’s Make fragment and arguments. Each fragment adds prerequisites and link inputs to SQLite’s existing targets. |
-| [Vec1 adapter](./tool/patch_sqlite_vec1.tcl) and [Make fragment](./tool/vec1.mk) | Stage the Vec1 implementation, define its three object recipes, and link the selected objects into the archive, shared library, and CLI. |
-| [Conda wrapper](./sqlite_build_conda.sh) | A separate entry point that calls the native driver and installs the published shared library into its target Python prefix. The native driver does not install into Conda. |
+| 1. [Configuration and workspace](#presets-and-switches) | `select_preset` sets the defaults for ICU, `ext/misc`, and project hooks. The driver resolves paths, locks the output root, applies the build settings, loads the helpers, and creates a private workspace. |
+| 2. [Extension registration](#project-extension-hooks) | `collect_extensions` registers selected `ext/misc` modules first. Each project hook checks its switch before registering sources, macros, optional callbacks, and smoke queries. [Static hooks](#static-extension-hooks) also select objects and register Make fragments and arguments. The driver validates basenames and guards before downloads. |
+| 3. [Dependencies](#system-dependencies) and [sources](#source-cache) | `ensure_dependencies` checks the required development packages. The driver reuses the cached SQLite ZIP or downloads it from `https://sqlite.org/src/zip/sqlite.zip`. It extracts SQLite if needed, then fetches the files queued by the hooks. |
+| 4. Build configuration | The driver sets the compiler options, finalizes the extension list, and records the build inputs. `configure_sqlite_if_needed` runs configure for a new build or when [recorded inputs change](#recover-or-switch-builds). |
+| 5. [Source preparation](#source-preparation-and-registration) | `prepare_target_sources` runs `make .target_source`. When the selected extensions need staging, the driver runs the registered callbacks, generates the per-connection dispatcher, and expands local `#include` directives in any amalgamated extensions. |
+| 6. [Compilation and linkage](#gnu-make-and-linkage) | `compile_sqlite` passes `EXTRA_SRC` and the registered fragments to GNU Make. Each fragment adds object prerequisites and link inputs to the static archive, shared library, and CLI. The [Vec1 fragment](#vec1-compilation-rules) defines three object recipes and builds only the selected objects. |
+| 7. [Verification and publication](#verification) | `stage_package` assembles the distribution. If `verify_package` succeeds, `publish_package` makes the new build available under the output root. |
 
 The driver stages the CLI, libraries, headers, and pkg-config file in a private directory. It verifies the CLI version and runs the registered smoke queries. Once these checks pass, it creates or validates the public `bin`, `include`, and `lib` links through `package`. It then moves the staged prefix into `.packages` and atomically switches all three paths by renaming the new `package` link into place. See [recovery](#recover-or-switch-builds) for what survives a failed build.
 
 ### Source preparation and registration
 
-After registering the `ext/misc` modules and project hooks, the [driver](./sqlite_build.sh) obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered files, and configures SQLite if needed. On every build, the driver runs `make .target_source` and checks the [readiness stamp and staged files](#recover-or-switch-builds) for the selected extensions.
+On every build, the driver checks that the staging root is not a symbolic link before running `make .target_source`. If no extensions are selected, source preparation ends here.
 
-The driver rejects a linked staging root before Make runs. In a freshly generated target tree, SQLite owns the existing names. The harness reserves the selected basenames and guard suffixes in `tsrc/.extension-sources` before the first copy. Retries must match the record. This lets an interrupted stage resume without treating a core file as an extension.
+In a freshly generated target tree, SQLite owns the existing names. The harness reserves the selected basenames and guard suffixes in `tsrc/.extension-sources` before the first copy. Retries must match the record. This lets an interrupted stage resume without treating a core file as an extension.
 
-On a cache hit, each registered source and the dispatcher must be a regular file with its own inode. During restaging, the driver can safely replace an amalgamated input that has another hard-link name. It copies the entire group to a fresh directory under `tsrc` and moves each file into place only after all copies succeed. Other names for the old inode keep their contents. Static callbacks may write in place, so their destinations must already be private if present. The driver checks for source links and dispatcher aliases before copying and again after callbacks.
+The driver checks the [readiness stamp and staged files](#recover-or-switch-builds) to determine whether the selected extensions need staging. On a cache hit, the driver checks that the dispatcher and all registered sources are regular files, each with its own inode. It reuses them without running preparation callbacks or Tcl tools.
 
-The driver selects the Tcl interpreter, runs the preparation callbacks and generates the dispatcher in one pass over both groups. It verifies the [expected guards](#initializer-names-and-collisions) before [bundling local includes](#shared-tcl-file-handling) in the amalgamated sources. Only successful bundling publishes the readiness stamp.
+When restaging is required, the driver clears the readiness stamp and copies the amalgamated inputs to a fresh directory under `tsrc`. It moves each file into place only after all copies succeed. Replacing a file this way preserves the contents of any other hard links to the old inode. Static callbacks may write in place, so their destinations must already be private if present. The driver checks for source links and dispatcher aliases before copying and again after callbacks.
+
+The driver then selects the Tcl interpreter and runs the registered preparation callbacks. If Vec1 is enabled, `stage_vec1` calls the [Vec1 adapter](#vec1-staging-and-dispatch) to stage its source. The initializer patcher generates the dispatcher in one pass over both amalgamated and separately compiled sources. The driver verifies the [expected guards](#initializer-names-and-collisions) before [bundling local includes](#shared-tcl-file-handling) in any amalgamated sources. It publishes the readiness stamp only after all required steps succeed.
 
 The [PBLOB callback](./sqlite_ext_pblob.sh) unpacks FP16 in a private workspace. It rejects linked destinations for `fp16.h` and the `fp16` directory. It installs the subtree by rename, retaining the old directory for recovery until the new one is in place, then replaces the public header separately. Neither operation writes through a previous header’s hard links. A failure leaves staging eligible for another attempt.
 
