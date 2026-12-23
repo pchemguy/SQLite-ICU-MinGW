@@ -77,7 +77,7 @@ if exist "%XSTARTED%" (
 :: Handle nested TAR archive.
 
 call :HANDLE_TAR "%SRC%" || (
-    set "EXIT_STATUS=1"
+    set "EXIT_STATUS=!ERRORLEVEL!"
     goto :EXTRACT_EXIT
 )
 
@@ -91,7 +91,7 @@ call :ARCHIVE_PROBE || (
 echo %INFO% ===== Extract %NAME% archive =====
 echo:
 
-7z x "%SRC%" -o"%DST%"
+7z x "%SRC%" -y -o"%DST%"
 set "EXIT_STATUS=%ERRORLEVEL%"
 if "%EXIT_STATUS%"=="0" (
     echo %INFO% Extracted %NAME%.
@@ -242,10 +242,11 @@ set "_SRC="
 :: For a nested TAR, uncompress the outer layer and place the tar file
 :: next to the source.
 
-echo %INFO% Uncopressing the outer layer of a nested TAR archive.
+echo %INFO% Uncompressing the outer layer of a nested TAR archive.
 
+:: A failed outer extraction must stop before the listing or inner probe.
 7z x "%~1" -y -o"%~dp1"  || (
-    set "EXIT_STATUS=1"
+    set "_EXIT_STATUS=!ERRORLEVEL!"
     echo %ERROR% Failed to uncompress outer layer of "%SRC%".
     goto :HANDLE_TAR_EXIT
 )

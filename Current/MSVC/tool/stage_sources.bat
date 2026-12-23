@@ -2,24 +2,49 @@
 :: ============================================================================
 :: SCRIPT:  stage_sources.bat
 :: PURPOSE: Stage one group of amalgamated sources for the driver or a hook.
-:: USAGE:   call "%TOOLDIR%\stage_sources.bat" "caller"
-:: INPUT:   SOURCES lists quoted input paths. MISC_EXT lists their basenames.
-::          TSRC exists. TCLSH_CMD and TOOLDIR select Jim and the Tcl tools.
-:: OUTPUT:  Checked copies, initializer registrations and bundled sources.
-::          Stop at the first failed step and preserve Jim's signed exit code.
+:: USAGE:   call "%TOOLDIR%\stage_sources.bat" "caller" GUARD "source" ...
+:: INPUT:   Each guard suffix belongs to the following source. TSRC exists.
+::          TCLSH_CMD and TOOLDIR select Jim and its companion tools.
+:: OUTPUT:  Reserve staged basenames for this caller. Copy the group and check
+::          all guards against their own initializers before patching. Bundle
+::          the staged files. Publish the same guards and paths to OPT_XTRA and
+::          EXTRA_SRC only on success. Preserve Jim's signed exit status.
 :: ============================================================================
 setlocal EnableExtensions DisableDelayedExpansion
+set "OWNER=%~1"
+set "SOURCES="
+set "MISC_EXT="
+set "PAIRS="
+shift
 
+:PAIR
+if "%~1"=="" goto :READY
+if "%~2"=="" goto :USAGE
+set SOURCES=%SOURCES% "%~2"
+set MISC_EXT=%MISC_EXT% "%~nx2"
+set PAIRS=%PAIRS% %~1 "%~nx2"
+set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_%~1"
+set EXTRA_SRC=%EXTRA_SRC% ""%TSRC%\%~nx2""
+shift
+shift
+goto :PAIR
+
+:USAGE
+echo %ERROR% "%OWNER%" requires GUARD "source" pairs. 1>&2
+exit /b 1
+
+:READY
+if not defined PAIRS goto :USAGE
 set "STAGE=Copy MISC_EXT"
 set "SCRIPT=copy_here.tcl"
 echo %INFO% ========== %STAGE% ===========
-"%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" --files-to "%TSRC%" %SOURCES%
+"%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" --files-to "%TSRC%" --owner "%OWNER%" %SOURCES%
 set "STATUS=%ERRORLEVEL%"
 if not "%STATUS%"=="0" goto :FAILED
 
 cd /d "%TSRC%"
 if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% "%~1" cannot enter "%TSRC%" for source preparation. 1>&2
+    echo %ERROR% "%OWNER%" cannot enter "%TSRC%" for source preparation. 1>&2
     exit /b %ERRORLEVEL%
 )
 
@@ -27,7 +52,7 @@ set "STAGE=Patch MISC_EXT"
 set "SCRIPT=patch_sqlite_misc_autoext.tcl"
 echo:
 echo %INFO% ========== %STAGE% ===========
-"%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" %MISC_EXT%
+"%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" --expect-guards %PAIRS%
 set "STATUS=%ERRORLEVEL%"
 if not "%STATUS%"=="0" goto :FAILED
 
@@ -38,8 +63,8 @@ echo %INFO% ========== %STAGE% ===========
 "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" %MISC_EXT%
 set "STATUS=%ERRORLEVEL%"
 if not "%STATUS%"=="0" goto :FAILED
-exit /b 0
+endlocal & set "OPT_XTRA=%OPT_XTRA%" & set "EXTRA_SRC=%EXTRA_SRC%" & exit /b 0
 
 :FAILED
-echo %ERROR% %STAGE% failed. "%~1" ran "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" with exit code %STATUS%. 1>&2
+echo %ERROR% %STAGE% failed. "%OWNER%" ran "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" with exit code %STATUS%. 1>&2
 exit /b %STATUS%

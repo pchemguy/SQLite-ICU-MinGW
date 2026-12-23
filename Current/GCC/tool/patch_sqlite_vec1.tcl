@@ -3,8 +3,9 @@
 #===============================================================================
 # SCRIPT:      patch_sqlite_vec1.tcl
 # PURPOSE:     Stage SQLite's ext/vec1/vec1.c for separate static compilation.
-# USAGE:       tclsh patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c>
+# USAGE:       tclsh patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c> ?--owner NAME?
 # INPUT:       The original Vec1 source, before the generic autoextension patch.
+#              The MSVC hook supplies --owner to reserve the staged basename.
 # OUTPUT:      A fresh C file for patch_sqlite_misc_autoext.tcl and the compiler.
 #
 # OVERVIEW:
@@ -88,8 +89,8 @@ int sqlite3Vec1Init(sqlite3 *db){
     return $prefix
 }
 
-if {$argc != 2} {
-    error "Usage: patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c>"
+if {$argc != 2 && !($argc == 4 && [lindex $argv 2] eq "--owner")} {
+    error "Usage: patch_sqlite_vec1.tcl <upstream-vec1.c> <tsrc/vec1.c> ?--owner NAME?"
 }
 lassign $argv src dst
 # Compare complete paths. Jim's dirname and tail only recognize forward
@@ -111,6 +112,14 @@ try {
     set staged [adapt_vec1 [read $in]]
 } finally {
     close $in
+}
+if {$argc == 4} {
+    set dir [file dirname [string map {\\ /} $dst]]
+    set source [string map {\\ /} $src]
+    if {[file tail $source] ne [file tail [string map {\\ /} $dst]]} {
+        error "owned Vec1 source must retain its basename"
+    }
+    claim_staged_sources $dir [lindex $argv 3] [list $source]
 }
 with_staged_file $dst out {
     puts -nonewline $out $staged

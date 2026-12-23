@@ -69,21 +69,9 @@ endlocal & exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-set OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_REGEXPMATCHES
-
-set SOURCES=^
-    "%CACHEDIR%\SQLiteRegexpMatches\src\regexpmatches.c"
-
-set MISC_EXT=^
-    "regexpmatches.c"
-
-call "%TOOLDIR%\stage_sources.bat" "%~nx0"
+:: The same pair selects the compiler guard and verifies the staged initializer.
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" REGEXPMATCHES "%CACHEDIR%\SQLiteRegexpMatches\src\regexpmatches.c"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-
-set EXTRA_SRC=%EXTRA_SRC% ^
-    ""%TSRC%\regexpmatches.c""
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~

@@ -13,7 +13,8 @@
 ::   generation, and final artifact collection.
 ::
 ::   tool\stage_sources.bat checks copies, patches and include expansion for
-::   each amalgamated group. Tcl failures report the stage, caller, script
+::   each amalgamated group. Guard/file pairs supply both OPT_XTRA and
+::   EXTRA_SRC. Tcl failures report the stage, caller, script
 ::   and signed exit code before the build stops.
 ::
 ::   Static hooks set STATIC_EXTRA=1 to request the dispatcher and append
@@ -60,6 +61,7 @@ exit /b %ERRORLEVEL%
 :MAIN
 
 setlocal EnableExtensions EnableDelayedExpansion
+set "DIRCMD="
 
 set "EXIT_STATUS=0"
 
@@ -546,6 +548,7 @@ endlocal & exit /b %EXIT_STATUS%
 :ICU_CONDA
 
 setlocal
+set "DIRCMD="
 set "SECTION=ICU_CONDA"
 
 set "EXIT_STATUS=0"
@@ -677,71 +680,30 @@ exit /b %EXIT_STATUS%
 
 set "SECTION=EXTRA_SRC_STOCK"
 
-set OPT_XTRA=%OPT_XTRA%      ^
-    -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit ^
-    -DSQLITE_ENABLE_COMPRESS ^
-    -DSQLITE_ENABLE_CSV      ^
-    -DSQLITE_ENABLE_DECIMAL  ^
-    -DSQLITE_ENABLE_FUZZER   ^
-    -DSQLITE_ENABLE_NOOP     ^
-    -DSQLITE_ENABLE_PREFIXES ^
-    -DSQLITE_ENABLE_REGEXP   ^
-    -DSQLITE_ENABLE_REMEMBER ^
-    -DSQLITE_ENABLE_ROT      ^
-    -DSQLITE_ENABLE_SERIES   ^
-    -DSQLITE_ENABLE_SHA      ^
-    -DSQLITE_ENABLE_SHATHREE ^
-    -DSQLITE_ENABLE_SQLAR    ^
-    -DSQLITE_ENABLE_UINT     ^
-    -DSQLITE_ENABLE_UUID
-
 cd /d "%SQLITEDIR%\ext\misc" || (
     echo %ERROR% Cannot enter "%SQLITEDIR%\ext\misc" to copy stock sources. 1>&2
     exit /b 1
 )
 
-set MISC_EXT=^
-    "compress.c"  ^
-    "csv.c"       ^
-    "decimal.c"   ^
-    "fuzzer.c"    ^
-    "noop.c"      ^
-    "prefixes.c"  ^
-    "regexp.c"    ^
-    "remember.c"  ^
-    "rot13.c"     ^
-    "series.c"    ^
-    "sha1.c"      ^
-    "shathree.c"  ^
-    "sqlar.c"     ^
-    "uint.c"      ^
-    "uuid.c"
-
-set SOURCES=%MISC_EXT%
-call "%TOOLDIR%\stage_sources.bat" "ext/misc"
+call "%TOOLDIR%\stage_sources.bat" "ext/misc" ^
+    COMPRESS "compress.c" ^
+    CSV "csv.c" ^
+    DECIMAL "decimal.c" ^
+    FUZZER "fuzzer.c" ^
+    NOOP "noop.c" ^
+    PREFIXES "prefixes.c" ^
+    REGEXP "regexp.c" ^
+    REMEMBER "remember.c" ^
+    ROT "rot13.c" ^
+    SERIES "series.c" ^
+    SHA "sha1.c" ^
+    SHATHREE "shathree.c" ^
+    SQLAR "sqlar.c" ^
+    UINT "uint.c" ^
+    UUID "uuid.c"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-
-echo:
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-echo:
-
-set EXTRA_SRC=%EXTRA_SRC%      ^
-    ""%TSRC%\compress.c""      ^
-    ""%TSRC%\csv.c""           ^
-    ""%TSRC%\decimal.c""       ^
-    ""%TSRC%\fuzzer.c""        ^
-    ""%TSRC%\noop.c""          ^
-    ""%TSRC%\prefixes.c""      ^
-    ""%TSRC%\regexp.c""        ^
-    ""%TSRC%\remember.c""      ^
-    ""%TSRC%\rot13.c""         ^
-    ""%TSRC%\series.c""        ^
-    ""%TSRC%\sha1.c""          ^
-    ""%TSRC%\shathree.c""      ^
-    ""%TSRC%\sqlar.c""         ^
-    ""%TSRC%\uint.c""          ^
-    ""%TSRC%\uuid.c""          ^
-    ""%TSRC%\misc_ext_init.c""
+set "OPT_XTRA=%OPT_XTRA% -DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit"
+set EXTRA_SRC=%EXTRA_SRC% ""%TSRC%\misc_ext_init.c""
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~
@@ -815,7 +777,7 @@ if not "%ERRORLEVEL%"=="0" (
 
 lib /def:"%BUILDDIR%\sqlite3.def" /out:"%BUILDDIR%\sqlite3.lib" /machine:%VSCMD_ARG_TGT_ARCH%
 if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% Error updating static SQLite lib.
+    echo %ERROR% Error updating SQLite import library sqlite3.lib.
     exit /b %ERRORLEVEL%
 )
 

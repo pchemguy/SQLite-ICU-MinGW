@@ -71,6 +71,7 @@ if name == os.environ.get("FAIL_SCRIPT"):
     ("ext/misc", BUNDLE, "Bundle MISC_EXT"),
     ("sqlite_ext_infoschema.bat", COPY, "Copy MISC_EXT"),
     ("sqlite_ext_icuex.bat", PATCH, "Patch MISC_EXT"),
+    ("sqlite_ext_pblob.bat", COPY, "Copy FP16"),
     ("sqlite_ext_pblob.bat", PATCH, "Patch MISC_EXT"),
     ("sqlite_ext_regexpmatches.bat", BUNDLE, "Bundle MISC_EXT"),
     ("sqlite_ext_vec1.bat", ADAPT, "Stage Vec1"),
@@ -92,6 +93,7 @@ def test_stage_reports_silent_exit(stage, staging_tools, tmp_path, owner, script
             sequence = [ADAPT, PATCH]
             staging_tools["VEC1_AVX2"] = "0"
         if switch == "PBLOB":
+            sequence = [COPY, COPY, PATCH, BUNDLE]
             headers = tmp_path / "FP16-master/include"
             headers.mkdir(parents=True)
             (headers / "fp16.h").touch()
@@ -130,9 +132,10 @@ def test_stock_stage_real_tools(stage, tmp_path):
     target.mkdir()
     names = STOCK_NAMES
     for name in names:
+        stem = {"rot13": "Rot", "sha1": "Sha"}.get(name, name.title())
         (source / f"{name}.c").write_text(
             '#include "sqlite3.h"\n'
-            f'int sqlite3{name.title()}Init(sqlite3 *db){{return 0;}}\n'
+            f'int sqlite3{stem}Init(sqlite3 *db){{return 0;}}\n'
         )
     for _ in range(2):
         result = stage("EXTRA_SRC_STOCK", TCLSH_CMD=exe, TOOLDIR=str(STOCK / "tool"),
@@ -182,7 +185,7 @@ def test_stock_stage_cached_bootstrap(stage, tmp_path):
         assert result.returncode == 0, (attempt, result.stdout, result.stderr)
         assert {p.name: p.read_bytes() for p in source.iterdir()} == original
         staged = {p.name: p.read_bytes() for p in target.iterdir()}
-        assert set(staged) == set(original) | {"misc_ext_init.c"}
+        assert set(staged) == set(original) | {"misc_ext_init.c", ".extension-owners"}
         dispatcher = staged["misc_ext_init.c"].decode("ascii")
         calls = re.findall(r"rc = sqlite3(\w+)Init\(db\)", dispatcher)
         assert len(calls) == 15 and set(calls) == expected
@@ -278,7 +281,8 @@ def test_zlib_requires_archive_even_when_flag_exists(stage, tmp_path):
     assert makefile.read_text() == "keep"
 
 
-def test_icu_publishes_and_reuses_one_set(stage, tmp_path):
+@pytest.mark.parametrize("dircmd", ["", "/s /l"])
+def test_icu_publishes_and_reuses_one_set(stage, tmp_path, dircmd):
     prefix = tmp_path / "Conda env"
     libs = prefix / "Library"
     headers = ["utypes.h", "ucol.h", "ustring.h", "uregex.h"]
@@ -293,7 +297,7 @@ def test_icu_publishes_and_reuses_one_set(stage, tmp_path):
     (prefix / "python.exe").touch()
     final = tmp_path / "icu"
     def run():
-        return stage("ICU_CONDA", CONDA_PREFIX=str(prefix))
+        return stage("ICU_CONDA", CONDA_PREFIX=str(prefix), DIRCMD=dircmd)
 
     result = run()
     assert result.returncode == 0, result.stdout
@@ -327,3 +331,135 @@ def test_zlib_download_requests_current_archive(stage, tmp_path):
     assert stage("ZLIB_DOWNLOAD").returncode == 0
     assert Path((tmp_path / "target.txt").read_text().strip()) == tmp_path / "zlib.tar.gz"
     assert (tmp_path / "url.txt").read_text().strip() == "https://zlib.net/current/zlib.tar.gz"
+
+
+@pytest.mark.parametrize("guards", [("ALPHA", "BETA"), ("BETA", "ALPHA"), ("OTHER", "BETA")])
+def test_stage_pairs_define_the_same_compiler_switches(tmp_path, guards):
+    jim = STOCK / "out/build/jimsh0.exe"
+    tcl = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires Jim or Tcl")
+    (tmp_path / "tsrc").mkdir()
+    for stem in ("Alpha", "Beta"):
+        (tmp_path / f"{stem}.c").write_text(f"int sqlite3{stem}Init(sqlite3 *db){{return 0;}}\n")
+    (tmp_path / "stage.bat").write_text(
+        '@echo off\nset "OPT_XTRA=-DKEEP"\nset "EXTRA_SRC=initial.c"\n'
+        f'call "%TOOLDIR%\\stage_sources.bat" group {guards[0]} "Alpha.c" {guards[1]} "Beta.c"\n'
+        'set "RC=%ERRORLEVEL%"\necho flags=[%OPT_XTRA%]\necho extra=[%EXTRA_SRC%]\nexit /b %RC%\n')
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "stage.bat"], cwd=tmp_path,
+                            env=dict(os.environ, TOOLDIR=str(STOCK / "tool"), TCLSH_CMD=tcl,
+                                     TSRC=str(tmp_path / "tsrc")),
+                            capture_output=True, text=True, timeout=20)
+    if guards == ("ALPHA", "BETA"):
+        assert result.returncode == 0, result
+        assert "flags=[-DKEEP -DSQLITE_ENABLE_ALPHA -DSQLITE_ENABLE_BETA]" in result.stdout
+        assert all(f"{name}.c" in result.stdout.split("extra=[")[-1] for name in ("Alpha", "Beta"))
+    else:
+        assert result.returncode != 0 and "SQLITE_ENABLE_ALPHA" in result.stderr, result
+        assert "flags=[-DKEEP]" in result.stdout and "extra=[initial.c]" in result.stdout
+        assert not (tmp_path / "tsrc/misc_ext_init.c").exists()
+
+
+@pytest.fixture(scope="module")
+def failing_command(tmp_path_factory):
+    """Trace calls and return a distinct nonzero status without installing 7-Zip."""
+    if not shutil.which("cl.exe"):
+        pytest.skip("requires MSVC to build the command fixture")
+    work = tmp_path_factory.mktemp("failure")
+    (work / "fail.c").write_text(r"""
+#include <stdio.h>
+int main(int argc, char **argv){
+    FILE *out = fopen("invocations.txt", "a");
+    if(!out) return 99;
+    fprintf(out, "%s\n", argc > 1 ? argv[1] : "-");
+    fclose(out);
+    return 37;
+}
+""")
+    subprocess.run(["cl", "/nologo", "/MT", "fail.c"], cwd=work, check=True, timeout=60)
+    return work / "fail.exe"
+
+
+def test_7z_outer_failure_stops_before_probe(tmp_path, failing_command):
+    shutil.copyfile(failing_command, tmp_path / "7z.exe")
+    archive = tmp_path / "zlib.tar.gz"
+    archive.write_bytes(b"archive")
+    dst = tmp_path / "dest"
+    dst.mkdir()
+    flag = dst / "zlib/win32/Makefile.msc"
+    shutil.copyfile(STOCK / "extract_archive_7z.bat", tmp_path / "extract.bat")
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "extract.bat", "ZLIB",
+                             flag, archive, dst], cwd=tmp_path, text=True, capture_output=True,
+                            env=dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"]),
+                            timeout=15)
+    assert result.returncode == 37, result
+    assert (tmp_path / "invocations.txt").read_text().splitlines() == ["x"]
+    assert (dst / "zlib.tar.gz.part").exists()
+    assert not flag.exists()
+
+
+def test_import_library_diagnostic(tmp_path, failing_command):
+    """Isolate the last LIB step without invoking NMake or a full SQLite build."""
+    shutil.copyfile(failing_command, tmp_path / "lib.exe")
+    command = (STOCK / "sqlite_msbuild.bat").read_text().split(":: ----- Replace sqlite3.lib -----", 1)[1]
+    (tmp_path / "import.bat").write_text("@echo off\n" + command)
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "import.bat"], cwd=tmp_path,
+                            env=dict(os.environ, BUILDDIR=str(tmp_path), VSCMD_ARG_TGT_ARCH="x64"),
+                            text=True, capture_output=True, timeout=15)
+    assert result.returncode == 37, result
+    assert "import library sqlite3.lib" in result.stdout
+
+
+def test_fp16_refresh_preserves_other_header_names(tmp_path):
+    """Run the PBLOB copy step with a cached header and a nested hard link."""
+    jim = STOCK / "out/build/jimsh0.exe"
+    tcl = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires Jim or Tcl")
+    src = tmp_path / "FP16-master/include"
+    dst = tmp_path / "tsrc"
+    (src / "fp16").mkdir(parents=True)
+    (dst / "fp16").mkdir(parents=True)
+    other = tmp_path / "original.h"
+    other.write_bytes(b"old")
+    for name in ("fp16.h", "fp16/macros.h"):
+        (src / name).write_bytes(name.encode("ascii"))
+        os.link(other, dst / name)
+    (tmp_path / "extract_archive.bat").write_text("@exit /b 0\n")
+    (tmp_path / "headers.bat").write_bytes(
+        b"@echo off\r\nsetlocal EnableDelayedExpansion\r\ncall :FP16_EXTRACT\r\n"
+        b"exit /b %errorlevel%\r\n" + (STOCK / "sqlite_ext_pblob.bat").read_bytes())
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "headers.bat"], cwd=tmp_path,
+                            env=dict(os.environ, THIRDDIR=str(tmp_path), TSRC=str(dst),
+                                     TOOLDIR=str(STOCK / "tool"), CACHEDIR=str(tmp_path),
+                                     TCLSH_CMD=tcl, DIRCMD="/s /l"),
+                            text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result
+    assert other.read_bytes() == b"old"
+    for name in ("fp16.h", "fp16/macros.h"):
+        assert (dst / name).read_bytes() == (src / name).read_bytes()
+
+
+def test_static_registration_rejects_renamed_initializer(tmp_path):
+    """Exercise the real Vec1 hook and patcher with a changed adapter output."""
+    jim = STOCK / "out/build/jimsh0.exe"
+    tcl = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires Jim or Tcl")
+    for name in (PATCH, "file_utils.tcl"):
+        shutil.copyfile(STOCK / "tool" / name, tmp_path / name)
+    (tmp_path / ADAPT).write_text(
+        'set fp [open vec1.c w]\nputs $fp {int sqlite3RenamedInit(sqlite3 *db){return 0;}}\nclose $fp\n')
+    shutil.copyfile(STOCK / "sqlite_ext_vec1.bat", tmp_path / "hook.bat")
+    (tmp_path / "check.bat").write_text(
+        '@echo off\ncall hook.bat\nset "RC=%ERRORLEVEL%"\n'
+        'echo inputs=[%TLIBS%] flags=[%OPT_XTRA%]\nexit /b %RC%\n')
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "check.bat"], cwd=tmp_path,
+                            env=dict(os.environ, TCLSH_CMD=tcl, TOOLDIR=str(tmp_path),
+                                     SQLITEDIR=str(tmp_path), TSRC=str(tmp_path), VEC1_AVX2="0",
+                                     SQLITE_ENABLE_VEC1="1", TLIBS="old.obj", OPT_XTRA="-DKEEP"),
+                            text=True, capture_output=True, timeout=20)
+    assert result.returncode != 0, result
+    assert "expected SQLITE_ENABLE_VEC1, initializer requires SQLITE_ENABLE_RENAMED" in result.stderr
+    assert "inputs=[old.obj] flags=[-DKEEP]" in result.stdout
+    assert not (tmp_path / "misc_ext_init.c").exists()

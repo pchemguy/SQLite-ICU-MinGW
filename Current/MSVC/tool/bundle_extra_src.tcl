@@ -13,8 +13,10 @@
 #
 # The scan recognizes literal directives across backslash-newline splices and
 # respects C comments and quoted literals. It scans all conditional branches
-# and leaves macro-based includes for the compiler. An embedded copy replaces
-# a literal #pragma once with a comment. The source header retains its pragma.
+# and leaves macro-based includes for the compiler. Embedded copies of a
+# #pragma once header share a guard derived from its normalized path in tsrc.
+# The define stays at the pragma site, so an inactive include cannot suppress
+# a later active copy. The source header retains its pragma.
 #
 # Before writing, the script checks the targets, include paths, and reachable
 # graph for errors, including cycles. MSVC Jim checks the staging root and
@@ -314,7 +316,7 @@ proc scan_file {filename} {
     lassign $directive kind name prefix suffix
     set child ""
     if {$kind eq "once"} {
-      # Only the copy embedded in a parent elides this pragma.
+      # Only the embedded view needs the generated guard.
       set embedded($filename) ""
     } elseif {[is_sqlite_public_header $name]} {
       set kind public
@@ -387,6 +389,20 @@ proc dependency_order {roots} {
   return $order
 }
 
+# Encode punctuation (including underscores) unambiguously. Use the same
+# identifier across independent invocations that share a translation unit.
+proc once_guard {filename} {
+  set guard SQLITE_BUNDLE_ONCE_
+  foreach ch [split [path_compare_form [source_name $filename]] ""] {
+    if {[regexp {^[a-zA-Z0-9]$} $ch]} {
+      append guard $ch
+    } else {
+      append guard [format "_%06X" [scan $ch %c]]
+    }
+  }
+  return $guard
+}
+
 # Copy untouched spans verbatim. New lines inside an insertion use the
 # terminator of the directive they replace, including in mixed-ending files.
 proc expanded_file_data {filename original forEmbedding} {
@@ -398,20 +414,22 @@ proc expanded_file_data {filename original forEmbedding} {
     if {$kind eq "once" && !$forEmbedding} { continue }
     append result [string range $original $offset $first-1] $prefix
     switch -- $kind {
-      once   { append result "/* bundle_extra_src: #pragma once elided */" }
+      once   { append result "#define [once_guard $filename] 1" }
       public { append result "/* bundle_extra_src: sqlite public header already supplied */" }
       include {
+        append result [section_comment "Begin file $name"] $eol
         if {[info exists embedded($child)]} {
           set body $embedded($child)
+          append result "#ifndef [once_guard $child]" $eol
         } else {
           set body [read_binary_file $child]
         }
-        append result [section_comment "Begin file $name"] $eol
         if {$body ne ""} {
           set content [join [physical_lines $body] $eol]
           append result $content $eol
           if {[string index $content end] eq "\\"} { append result $eol }
         }
+        if {[info exists embedded($child)]} { append result "#endif" $eol }
         append result [section_comment "End of $name"]
       }
     }

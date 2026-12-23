@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -25,13 +26,18 @@ int sqlite3AlphaInit(sqlite3 *db){
     (root / "sqlite_ext_alpha.bat").write_text(r"""@echo off
 if "%SQLITE_ENABLE_ALPHA%"=="0" exit /b 0
 cd /d "%TSRC%" || exit /b 1
-copy /y "%~dp0alpha.c" alpha.c >nul || exit /b 1
-"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" alpha.c
+"%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" --files-to "%TSRC%" --owner "%~nx0" "%~dp0alpha.c"
+if not "%ERRORLEVEL%"=="0" (
+    echo %ERROR% Copy alpha failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" with exit code %ERRORLEVEL%. 1>&2
+    exit /b %ERRORLEVEL%
+)
+set "ALPHA_GUARD=ALPHA"
+"%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" --expect-guards %ALPHA_GUARD% alpha.c
 if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Register alpha failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\patch_sqlite_misc_autoext.tcl" with exit code %ERRORLEVEL%. 1>&2
     exit /b %ERRORLEVEL%
 )
-set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ALPHA"
+set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_%ALPHA_GUARD%"
 set "STATIC_EXTRA=1"
 set "TLIBS=%TLIBS% alpha.lo"
 set STATIC_RULES=%STATIC_RULES% /f "%TOOLDIR%\alpha.msc"
@@ -115,6 +121,16 @@ int main(int argc, char **argv){
     assert ("sqlite3Vec1Init" in exports) == (enabled == "1")
     assert ("sqlite3AlphaInit" in exports) == alpha
     assert "sqlite3Vec1InitAVX2" not in exports
+    # Read the exported column, never a similarly named internal alias after "=".
+    table = subprocess.check_output(
+        ["dumpbin", "/nologo", "/exports", out / "bin/sqlite3.dll"], text=True, timeout=30)
+    names = set(re.findall(
+        r"(?m)^[ \t]*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+_?([A-Za-z]\w*)(?:@\d+)?(?=\s|$)",
+        table))
+    assert "sqlite3_open" in names, table
+    assert ("sqlite3Vec1Init" in names) == (enabled == "1")
+    assert ("sqlite3AlphaInit" in names) == alpha
+    assert "sqlite3Vec1InitAVX2" not in names
     lib = out / "lib/static/libsqlite3.lib"
     symbols = subprocess.check_output(["dumpbin", "/linkermember:2", lib], text=True)
     assert ("tlibsMarker" in symbols) == alpha

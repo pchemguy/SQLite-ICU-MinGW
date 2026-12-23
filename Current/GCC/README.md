@@ -191,16 +191,21 @@ The link-time search path and the runtime loader can select different SQLite ins
 sqlite_pc --libs > "$client_dir/shared.rsp"
 gcc @"$client_dir/cflags.rsp" ./tests/client.c -o "$client_dir/shared" \
     @"$client_dir/shared.rsp" "-Wl,-rpath,$prefix/lib"
-ldd "$client_dir/shared"
-loaded=$(ldd "$client_dir/shared" | awk '$1=="libsqlite3.so.0" {print $3}')
-if [[ $loaded -ef "$prefix/lib/libsqlite3.so.0" ]]; then
+check_shared_sqlite() {
+    local deps loaded
+    deps=$(ldd "$client_dir/shared") || return 1
+    printf '%s\n' "$deps"
+    loaded=$(awk '$1=="libsqlite3.so.0" {print $3}' <<< "$deps")
+    if [[ $deps == *"not found"* || ! $loaded -ef "$prefix/lib/libsqlite3.so.0" ]]; then
+        printf 'Check the shared dependencies and SQLite path (%s)\n' "$loaded" >&2
+        return 1
+    fi
     "$client_dir/shared" "$probe"
-else
-    printf 'Unexpected SQLite library: %s\n' "$loaded" >&2
-fi
+}
+check_shared_sqlite
 ```
 
-For an optional deployment check on a system where **all** dependencies are available without an override, run `env -u LD_LIBRARY_PATH ldd "$client_dir/shared"` and `env -u LD_LIBRARY_PATH "$client_dir/shared" "$probe"`. A missing ICU dependency at this step can prevent startup even when SQLite itself resolves correctly.
+A missing dependency or unexpected SQLite path makes `check_shared_sqlite` return a nonzero status before the SQL probe. For an optional deployment check on a system where **all** dependencies are available without an override, run `env -u LD_LIBRARY_PATH ldd "$client_dir/shared"` and `env -u LD_LIBRARY_PATH "$client_dir/shared" "$probe"`. A missing ICU dependency at this step can prevent startup even when SQLite itself resolves correctly.
 
 #### Static SQLite
 
@@ -341,7 +346,8 @@ The [build-root helper](./tool/build_root.sh) locks the output root so only one 
 |---|---|
 | A recorded input changes | A different SQLite ZIP digest triggers re-extraction. The driver compares the new [manifest](#source-cache) with `build/build-inputs.txt`. If the recorded sources, hooks, flags, compiler, or dependency information differ, it recreates the build directory and runs configure. |
 | Source preparation fails | The driver clears `tsrc/.extensions-ready` before copying inputs. It removes the old `misc_ext_init.c` before generating a new dispatcher. Individual [Tcl writes](#shared-tcl-file-handling) protect files still present when the write starts. The working tree can be incomplete. Fix the cause and rerun the same build. |
-| Staged sources are missing or out of date | The driver restages selected extensions if the `tsrc/.extensions-ready` stamp is missing, `.target_source` is newer than the stamp, or a file listed in `extra_src` or `separate_names` is missing or empty. Otherwise, it reuses the staged sources and skips the callbacks. See [Adding a hook](#adding-a-hook) for tracking local headers and other inputs. |
+| Staged sources are missing or out of date | The driver restages selected extensions if the `tsrc/.extensions-ready` stamp is missing, `.target_source` is newer than the stamp, or a file listed in `extra_src` or `separate_names` is missing or empty. On a cache hit, it validates the [staged paths](#source-preparation-and-registration) before reusing the sources and skipping the callbacks. See [Adding a hook](#adding-a-hook) for tracking local headers and other inputs. |
+| A staged path or ownership check fails | Inspect the named entry and `tsrc/.extension-sources`. Correct the hook or select a fresh, dedicated `OUT_DIR`. SQLite recreates the target tree when its `.target_source` rule runs. Never edit the ownership record to authorize overwriting an existing source. |
 | Compilation, packaging, or a smoke check fails before publication | The previous `package` generation stays selected. Successful [publication](#build-workflow) prunes older generations. [Copy the distribution](#local-outputs) before rebuilding if you need it later. |
 | Conda verification fails after publication | The wrapper restores the previous Conda library. The native package still points to the new build. See [Conda installation](#use-the-build-from-conda-python). |
 
@@ -369,9 +375,13 @@ The driver stages the CLI, libraries, headers, and pkg-config file in a private 
 
 After registering the `ext/misc` modules and project hooks, the [driver](./sqlite_build.sh) obtains SQLite’s source ZIP from `https://sqlite.org/src/zip/sqlite.zip`, fetches the registered files, and configures SQLite if needed. On every build, the driver runs `make .target_source` and checks the [readiness stamp and staged files](#recover-or-switch-builds) for the selected extensions.
 
-When staging is required, the driver copies the entire group of amalgamated sources into a fresh temporary directory under `tsrc`. After all copies succeed, it renames each file into place. Replacing a staged hard link leaves its other names and their contents intact. The driver then selects the Tcl interpreter and runs the registered callbacks. The [initializer patcher](./tool/patch_sqlite_misc_autoext.tcl) scans the amalgamated and separately compiled sources together, [adapts loadable entry points](#converting-a-loadable-entry-point) and emits the [initializer names and guards](#initializer-names-and-collisions). The driver verifies each expected guard and runs the [include bundler](./tool/bundle_extra_src.tcl) on the amalgamated sources only. It writes the readiness stamp after bundling succeeds.
+The driver rejects a linked staging root before Make runs. In a freshly generated target tree, SQLite owns the existing names. The harness reserves the selected basenames and guard suffixes in `tsrc/.extension-sources` before the first copy. Retries must match the record. This lets an interrupted stage resume without treating a core file as an extension.
 
-The bundler scans the entire include graph and checks for cycles before rewriting any file. Both walks keep their state in Tcl arrays so deep include chains do not consume Jim’s call stack. The bundler rewrites each changed header once before processing its parents and inserts the header’s contents at each include site.
+On a cache hit, each registered source and the dispatcher must be a regular file with its own inode. During restaging, the driver can safely replace an amalgamated input that has another hard-link name. It copies the entire group to a fresh directory under `tsrc` and moves each file into place only after all copies succeed. Other names for the old inode keep their contents. Static callbacks may write in place, so their destinations must already be private if present. The driver checks for source links and dispatcher aliases before copying and again after callbacks.
+
+The driver selects the Tcl interpreter, runs the preparation callbacks and generates the dispatcher in one pass over both groups. It verifies the [expected guards](#initializer-names-and-collisions) before [bundling local includes](#shared-tcl-file-handling) in the amalgamated sources. Only successful bundling publishes the readiness stamp.
+
+The [PBLOB callback](./sqlite_ext_pblob.sh) unpacks FP16 in a private workspace. It rejects linked destinations for `fp16.h` and the `fp16` directory. It installs the subtree by rename, retaining the old directory for recovery until the new one is in place, then replaces the public header separately. Neither operation writes through a previous header’s hard links. A failure leaves staging eligible for another attempt.
 
 | Order | What determines it | Effect |
 |---|---|---|
@@ -386,6 +396,8 @@ The generated dispatcher defines `SQLITE_AUTOEXT_LIST`. Each defined `SQLITE_ENA
 For automatic conversion, supply a function definition with a signature such as `int sqlite3_demo_init(sqlite3 *db, char **pzErrMsg, const sqlite3_api_routines *pApi)`. The parameter names may vary.
 
 Include `sqlite3ext.h`, use `SQLITE_EXTENSION_INIT1` at file scope and call `SQLITE_EXTENSION_INIT2` once with the API argument. The patcher ignores prototypes, comments, literals and preprocessing directives when identifying definitions. A block comment spanning several lines inside a macro keeps the remaining text in the directive. It recognizes the usual `_WIN32` export block but does not evaluate conditional compilation. Use a dedicated adapter for alternative definitions or direct access to the API table.
+
+The scanner joins continued lines before recognizing comments and directives, then maps edits back to the original source. Reserve the generated core and helper identifiers, including macro names such as `sqlite3DemoInitBody`. A mention inside another macro’s replacement text is harmless.
 
 The patcher keeps the original body in a private function shared by two entry points. The loadable entry forwards all three arguments, including the loader’s error pointer. The core entry supplies a local error pointer, frees any SQLite-allocated diagnostic and returns the status to the dispatcher. SQLite’s static extension macros handle API setup in the core build. If the module already defines `int sqlite3<Name>Init(sqlite3 *db)`, the dispatcher can call it directly.
 
@@ -414,13 +426,19 @@ A retry is valid only when the staged path, symbol and guard all match. The patc
 
 The Vec1 adapter, initializer patcher, and include bundler load [`file_utils.tcl`](./tool/file_utils.tcl) from their own script directory. Keep the four files together. The adapter takes explicit input and output paths. Run the other two tools from `tsrc`. The patcher writes `misc_ext_init.c` in its working directory, and the bundler expects bare target filenames.
 
-Pass the initializer patcher one or more regular files staged in `tsrc`. Quote an existing filename containing spaces as a single argument. The patcher treats an argument that does not name an existing file as a space-separated list of simple filenames. It identifies a source by its staged path, so two hooks that overwrite the same path with the same initializer and guard look like a single hook running twice.
+Run the patcher on regular files staged in `tsrc`. Quote an existing filename containing spaces. In filename-only mode, an argument that does not identify an existing file can hold a space-separated list of simple filenames. In paired mode, each filename is literal. For example, `--expect-guards DEMO demo.c` checks that the initializer in `demo.c` requires `SQLITE_ENABLE_DEMO`. Supply the suffix `DEMO` without the prefix. The patcher identifies an input by its staged path, so identical registrations at the same path count as retries.
 
-The patcher rejects an empty input list, missing files, unsupported or ambiguous definitions, and conflicting registrations before installing any replacement in that invocation. Earlier copies, preparation callbacks and the driver’s removal of the previous dispatcher are outside that guarantee.
+The patcher rejects an empty input list, missing files, symbolic links in the final path component, unsupported or ambiguous definitions, and conflicting registrations before installing any replacement in that invocation. Earlier copies, preparation callbacks and the driver’s removal of the previous dispatcher are outside that guarantee.
+
+Before importing earlier registrations, the patcher rejects a linked or nonregular `misc_ext_init.c`. It checks the entire generated dispatcher against its declarations, including the guarded calls and `SQLITE_AUTOEXT_LIST`. It also accepts a file consisting solely of complete untagged guarded declarations. An untagged declaration has no known owner and cannot establish a safe retry. If validation fails, regenerate the dispatcher from the selected sources.
+
+The bundler resolves quoted and angle-bracket includes from `tsrc` at every depth. It checks the whole graph for cycles before changing files. Both graph walks use Tcl arrays to keep deep include chains off Jim’s call stack. Each changed header is rewritten once before its parents, and its contents are inserted at each include site. Bare `sqlite3.h` and `sqlite3ext.h` become comments. Ordinary nonlocal includes remain for the compiler.
+
+An embedded header with `#pragma once` gets a guard derived from its normalized path relative to `tsrc`. The definition appears at the pragma site. If the first include is inside `#if 0`, the next active include still supplies the definition. Independent source groups use the same guard for the same header. The header itself retains its pragma, and conventional include guards remain intact.
 
 The scripts work with system Tcl 8.6 or SQLite’s bootstrap Jim and require no native `pid` command. The GCC manifest hashes `tool/*.tcl`, so changing the helper invalidates a cached configuration.
 
-The adapter compares complete normalized paths when the destination exists. On Linux, it preserves case and rejects a symlink back to the upstream file. A clean build skips normalization of a missing output because Unix Jim requires the path to exist.
+The adapter compares complete normalized paths when the destination exists. On Linux, it preserves case and rejects a symlink back to the upstream file. The normalized-path comparison alone cannot identify distinct hard links. The [driver](#source-preparation-and-registration) separately checks the link count before invoking a static callback. A clean build skips normalization of a missing output because Unix Jim requires the path to exist.
 
 Each Tcl writer reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation, skips occupied names, and flushes and closes the staged output before installation. Linux uses a same-directory rename. Recovery applies to each file individually. A failed write preserves the previous file and leaves earlier replacements in place. The identical [MSVC helper](../MSVC/tool/file_utils.tcl) retains a backup during Windows Jim replacements to handle deletion before rename. The [driver’s staging and publication steps](#recover-or-switch-builds) have separate recovery rules.
 
@@ -490,7 +508,7 @@ The packaged CLI, shared library, and static archive already contain the selecte
 
 To add a hook, place `sqlite_ext_<name>.sh` beside the driver. With `USE_EXTRAS=1`, the driver **sources every matching file** in filename order after registering the `ext/misc` modules. Each hook owns its switch, defaults, and prerequisites. No driver edit is needed. Use a conditional or `return 0` to skip a disabled hook. Avoid `exit 0` because the hook runs in the driver’s shell.
 
-Choose a unique C basename for each source and check its [initializer and guard](#initializer-names-and-collisions). All staged files share one `tsrc` directory. The driver rejects duplicate basenames and reserves `misc_ext_init.c` for the dispatcher before copying sources or removing an existing dispatcher. The driver checks for symbolic links and aliases of the dispatcher before copying sources and again after the preparation callbacks. It rejects hard-linked destinations for separately compiled sources because a callback may write to an existing file in place. It preserves spaces in a source filename when passing the list to Make. The output root itself must still be space-free.
+Choose a unique C basename for each source and check its [initializer and guard](#initializer-names-and-collisions). All staged files share `tsrc`. Avoid names already used by SQLite, such as `main.c`. The driver rejects duplicate extension names and reserves `misc_ext_init.c` for the dispatcher before copying sources or removing an existing dispatcher. The [staging checks](#source-preparation-and-registration) also protect SQLite-owned names. Spaces in a source basename survive the handoff to Make. The output root must still be space-free.
 
 Use the following registrations as needed.
 
@@ -597,27 +615,30 @@ Every object depends on `tsrc/vec1.c` and `sqlite3.h`. The recipes use SQLite’
 
 ### Run the harness tests
 
-From this directory with Python and pytest available, run the focused [helper tests](./tests/test_harness.py) without downloading SQLite.
+Run these commands from the [tests directory](./tests) with Python and pytest available. The [pytest configuration](./tests/pytest.ini) sets the asynchronous fixture loop scope to `function`. [The test options](./tests/conftest.py) also work without pytest-asyncio.
+
+The [helper tests](./tests/test_harness.py) use local fixtures and require no SQLite download. Run the entire file or select the focused checks.
 
 ```bash
-python3 -m pytest -q -rs tests/test_harness.py -k "static_rules or file_helpers or vec1_symlink or staged_writes or bundle or dispatcher"
+pytest -q -rs test_harness.py
+pytest -q -rs test_harness.py -k "static_rules or file_helpers or vec1_symlink or staged_writes or bundle or dispatcher"
 ```
 
 The static hook tests check argument boundaries and fragment order. They load `vec1.mk` into a small GNU Make fixture to check the prerequisites and link inputs of each target, including the order of objects supplied by two hooks. They also verify that the link settings stay local to the target.
 
-The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, shared headers, cycle detection before rewriting, and dispatcher generation. The dispatcher checks cover definition matching, multiline comments in macros, wrapper arguments, packed filename lists, reserved paths, failed retries, missing or exchanged guards and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
+The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, linked FP16 destinations, warm reuse, SQLite-owned names, shared headers, cycle detection before rewriting, and dispatcher generation. The `#pragma once` cases compile the expanded C with GCC, including an inactive first include and two independent roots. The dispatcher checks cover definition matching, multiline comments in macros, wrapper arguments, packed filename lists, reserved paths, failed retries, missing or exchanged guards and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
 
 #### Helper and native preset tests
 
 > [!IMPORTANT]
 > Both commands below perform native builds. A cold run downloads sources. Missing packages can trigger automatic APT or DNF installation, including `sudo` for ordinary users and an APT index refresh. Provide the native toolchain, `pkg-config`, `ldd`, and `readelf`.
 
-Run the helpers and native presets in your existing interpreter without creating a child Python environment. Use `--build-root ./out-tests` to retain the cache and last build between runs. Choose a **dedicated** root separate from your working `out`. The tests publish several presets and leave the last hook selection in place.
+Run the helpers and native presets in your existing interpreter without creating a child Python environment. Use `--build-root ../out-tests` to retain the cache and last build between runs. Choose a **dedicated** root separate from your working `out`. The tests publish several presets and leave the last hook selection in place.
 
-If the checkout path contains spaces, replace `./out-tests` with a dedicated absolute path without spaces, such as `/work/sqlite/out-tests`.
+If the checkout path contains spaces, replace `../out-tests` with a dedicated absolute path without spaces, such as `/work/sqlite/out-tests`.
 
 ```bash
-python3 -m pytest -v -rs tests/test_harness.py tests/test_presets.py --build-root ./out-tests
+pytest -v -rs test_harness.py test_presets.py --build-root ../out-tests
 ```
 
 For an optional [deployment check](#shared-sqlite), append `--check-deployment` to the pytest command above. The tests repeat `ldd` and the shared client’s SQL probe with `LD_LIBRARY_PATH` unset for both commands. All dependencies must resolve without the override. The client must still load the packaged SQLite library and report the same source ID and `EXTRA_AUTOEXT` flag.
@@ -637,5 +658,5 @@ For an optional [deployment check](#shared-sqlite), append `--check-deployment` 
 The full suite also checks output ownership, library replacement, loaded paths, and rollback with the fixture interpreter. Without `--build-root`, pytest uses a temporary directory for native builds.
 
 ```bash
-python3 -m pytest -v -rs ./tests
+pytest -v -rs
 ```

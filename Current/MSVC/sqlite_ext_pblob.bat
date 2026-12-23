@@ -22,7 +22,8 @@ if "%SQLITE_ENABLE_PBLOB%"=="0" (
 
 call :PBLOB_DOWNLOAD    || exit /b !ERRORLEVEL!
 call :FP16_DOWNLOAD     || exit /b !ERRORLEVEL!
-call :FP16_EXTRACT      || exit /b !ERRORLEVEL!
+call :FP16_EXTRACT
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :EXTRA_SRC_THIRD
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
@@ -106,8 +107,13 @@ if not "%EXIT_STATUS%"=="0" goto :FP16_EXTRACT_EXIT
 
 echo %INFO% ========== Copy %NAME% ===========
 
-xcopy /H /Y /B /E /Q "%THIRDDIR%\FP16-master\include\*" "%TSRC%"
+:: Replace each header or tree via a sibling. Do not write through old
+:: hard links or traverse a destination junction during recursive cleanup.
+pushd "%TSRC%" || exit /b 1
+"%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" "%THIRDDIR%\FP16-master\include\fp16.h" "%THIRDDIR%\FP16-master\include\fp16"
 set "EXIT_STATUS=%ERRORLEVEL%"
+popd
+if not "%EXIT_STATUS%"=="0" echo %ERROR% Copy FP16 failed. "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" with exit code %EXIT_STATUS%. 1>&2
 
 :FP16_EXTRACT_EXIT
 
@@ -126,21 +132,9 @@ endlocal & exit /b %EXIT_STATUS%
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-set OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_PBLOB
-
-set SOURCES=^
-    "%CACHEDIR%\SQLitePackedBlob\src\pblob.c"
-
-set MISC_EXT=^
-    "pblob.c"
-
-call "%TOOLDIR%\stage_sources.bat" "%~nx0"
+:: The same pair selects the compiler guard and verifies the staged initializer.
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" PBLOB "%CACHEDIR%\SQLitePackedBlob\src\pblob.c"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-
-set EXTRA_SRC=%EXTRA_SRC% ^
-    ""%TSRC%\pblob.c""
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~

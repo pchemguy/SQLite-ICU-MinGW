@@ -567,3 +567,153 @@ def test_workspace_cleanup_preserves_exit_status(tmp_path, command, status):
     assert result.returncode == status
     assert not list(root.glob(".work.*"))
     assert (root / "cache/sqlite.zip").read_bytes() == b"cached"
+
+
+@pytest.mark.parametrize("link", ["file", "hard-child", "subtree", "staging", "failed-install"])
+def test_fp16_never_writes_through_staged_links(tmp_path, link):
+    """Stage the real hook into a dirty tree and keep every outside file intact."""
+    with ZipFile(tmp_path / "fp16_master.zip", "w") as archive:
+        for name in ("fp16.h", "fp16/fp16.h", "fp16/macros.h", "fp16/bitcasts.h"):
+            archive.writestr("FP16-master/include/" + name, "new")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original = outside / "macros.h"
+    original.write_bytes(b"original")
+    tsrc = tmp_path / "tsrc"
+    if link == "staging":
+        tsrc.symlink_to(outside, target_is_directory=True)
+    else:
+        tsrc.mkdir()
+    if link == "subtree":
+        (tsrc / "fp16").symlink_to(outside, target_is_directory=True)
+    elif link != "staging":
+        (tsrc / "fp16").mkdir()
+        os.link(original, tsrc / "fp16/macros.h")
+        if link == "file":
+            (tsrc / "fp16.h").symlink_to(original)
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+cache=$2
+work=$2/work
+tsrc=$2/tsrc
+load_build_helpers
+source "$base/sqlite_ext_pblob.sh"
+mv() {
+    if [[ $3 == */include/fp16 && $mode == failed-install ]]; then return 1; fi
+    command mv "$@"
+}
+mode=$3
+stage_fp16_headers
+''', BASE, tmp_path, link)
+    assert list(outside.iterdir()) == [original]
+    assert original.read_bytes() == b"original"
+    if link == "hard-child":
+        assert result.returncode == 0, result.stderr
+        assert (tsrc / "fp16/macros.h").read_bytes() == b"new"
+        assert (tsrc / "fp16.h").read_bytes() == b"new"
+    elif link == "failed-install":
+        assert result.returncode and "Cannot install" in result.stderr
+        assert original.samefile(tsrc / "fp16/macros.h")
+    else:
+        assert result.returncode and "Invalid FP16 staging" in result.stderr
+
+
+@pytest.mark.parametrize("item", ["vec1.c", "demo.c", "misc_ext_init.c", "tsrc", "hard", "warm"])
+def test_staging_checks_warm_tree_before_compilation(tmp_path, item):
+    """A valid stamp must not allow a linked source, dispatcher or staging root."""
+    tree = tmp_path / "tsrc"
+    tree.mkdir()
+    (tree / "sqlite3.h").write_text("header")
+    (tmp_path / ".target_source").touch()
+    outside = tmp_path / "outside"
+    outside.write_text("untouched")
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+work=$2
+build=$2
+tsrc=$build/tsrc
+extension_stamp=$tsrc/.extensions-ready
+macros=(DEMO VEC1)
+names=(demo.c)
+separate_names=(vec1.c)
+guard_sources=(demo.c vec1.c)
+extra_src=(tsrc/demo.c tsrc/misc_ext_init.c)
+make_sqlite() { [[ $1 == .target_source ]]; }
+copy_extension_sources() { die 'unexpected restaging'; }
+claim_extension_names
+for f in demo.c vec1.c misc_ext_init.c; do echo regular > "$tsrc/$f"; done
+mark_extensions_ready
+case $3 in
+  tsrc) mv "$tsrc" "$build/other"; ln -s other "$tsrc" ;;
+  hard) ln -f "$build/outside" "$tsrc/demo.c" ;;
+  warm) ;;
+  *) ln -sf "$build/outside" "$tsrc/$3" ;;
+esac
+prepare_target_sources
+''', BASE, tmp_path, item)
+    assert (result.returncode == 0) == (item == "warm"), result
+    assert "unexpected restaging" not in result.stderr
+    if item != "warm":
+        assert "regular" in result.stderr
+    assert outside.read_text() == "untouched"
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_staging_reserves_core_before_copy_or_callbacks(tmp_path, static):
+    root = tmp_path / "tsrc"
+    root.mkdir()
+    (root / "main.c").write_text("core")
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+source "$1/tool/sources.sh"
+tsrc=$2/tsrc
+work=$2
+build=$2
+extension_stamp=$tsrc/.extensions-ready
+add_source demo.c DEMO
+if [[ $3 == True ]]; then
+    separate_names+=(main.c)
+    macros+=(MAIN)
+else
+    add_source main.c MAIN
+fi
+validate_extension_names
+prepare_target_tree() { :; }
+copy_extension_sources() { die 'unexpected copy'; }
+prepare_target_sources
+''', BASE, tmp_path, str(static))
+    assert result.returncode and "owned by SQLite: main.c" in result.stderr
+    assert (root / "main.c").read_text() == "core"
+    assert not (root / "demo.c").exists()
+
+
+@pytest.mark.parametrize("shape", ["diamond", "inactive-first", "two-roots"])
+def test_bundle_once_compiles_across_include_sites(tmp_path, shape):
+    """Only the preprocessor knows which occurrence will actually be active."""
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl or not shutil.which("gcc"):
+        pytest.skip("requires Tcl or Jim and GCC")
+    header = b"#pragma once\r\nstatic int demo(void){return 17;}\r\n"
+    (tmp_path / "shared.h").write_bytes(header)
+    for name in ("left", "right"):
+        (tmp_path / f"{name}.h").write_text('#include "shared.h"\n')
+    left = '#include "left.h"\n'
+    if shape == "inactive-first":
+        left = "#if 0\n" + left + "#endif\n"
+    roots = [tmp_path / "a.c"]
+    right = '#include "right.h"\nint use(void){return demo();}\n'
+    if shape == "two-roots":
+        roots.append(tmp_path / "b.c")
+        roots[0].write_text(left)
+        roots[1].write_text(right)
+    else:
+        roots[0].write_text(left + right)
+    for root in roots:
+        subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", root.name],
+                       check=True, cwd=tmp_path, timeout=15)
+    merged = b"\n".join(p.read_bytes() for p in roots)
+    assert b"#pragma once" not in merged and b"#include" not in merged
+    assert (tmp_path / "shared.h").read_bytes() == header
+    subprocess.run(["gcc", "-x", "c", "-Werror=implicit-function-declaration",
+                    "-fsyntax-only", "-"], input=merged, cwd=tmp_path, check=True, timeout=15)

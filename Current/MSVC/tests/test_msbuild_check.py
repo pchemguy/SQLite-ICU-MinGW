@@ -88,7 +88,8 @@ def test_vcinstalldir_with_cmd_punctuation(preflight, tmp_path):
     assert str(directory) in result.stdout
 
 
-def test_icu_machine(preflight, tmp_path):
+@pytest.mark.parametrize("dircmd", ["", "/s /l"])
+def test_icu_machine(preflight, tmp_path, dircmd):
     dumpbin = shutil.which("dumpbin.exe")
     if not dumpbin:
         pytest.skip("requires MSVC DUMPBIN on PATH")
@@ -96,7 +97,7 @@ def test_icu_machine(preflight, tmp_path):
     prefix = tmp_path / "Conda env"
     dll = prefix / "Library" / "bin" / "icuuc78.dll"
     dll.parent.mkdir(parents=True)
-    options = dict(USE_ICU="1", CONDA_PREFIX=str(prefix),
+    options = dict(DIRCMD=dircmd, USE_ICU="1", CONDA_PREFIX=str(prefix),
                    PATH=os.pathsep.join([str(tmp_path), str(Path(dumpbin).parent), os.environ["PATH"]]))
     assert preflight(**options).returncode != 0  # No versioned common DLL.
     shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "kernel32.dll", dll)
@@ -112,3 +113,26 @@ def test_icu_machine(preflight, tmp_path):
         assert f"{machine:X}" in result.stdout.upper()
     dll.write_bytes(b"not a PE image")
     assert preflight(**options).returncode != 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows CMD")
+@pytest.mark.parametrize("dircmd", ["", "/s /l"])
+def test_vs_discovery_preserves_caller(tmp_path, dircmd):
+    """Resolve only direct VS children without changing the caller's DIR options."""
+    relative = Path("VC/Auxiliary/Build/vcvars64.bat")
+    script = tmp_path / "Microsoft Visual Studio/2022/BuildTools" / relative
+    script.parent.mkdir(parents=True)
+    script.touch()
+    probe = tmp_path / "discover.bat"
+    probe.write_bytes(
+        b'@echo off\r\nsetlocal EnableExtensions EnableDelayedExpansion\r\n'
+        b'set "VCVARS64=VC\\Auxiliary\\Build\\vcvars64.bat"\r\n'
+        b'call :MSVS_LOCATIONS || exit /b 1\r\n'
+        b'echo found=[%_VCVARS%]\r\necho preserved=[%DIRCMD%]\r\nexit /b 0\r\n'
+        + (STOCK / "msbuild.bat").read_bytes())
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", probe.name],
+                            env=dict(os.environ, ProgramFiles=str(tmp_path), DIRCMD=dircmd),
+                            cwd=tmp_path, text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, result.stdout
+    assert f"found=[{script}]" in result.stdout
+    assert f"preserved=[{dircmd}]" in result.stdout

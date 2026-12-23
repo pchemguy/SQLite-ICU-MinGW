@@ -73,23 +73,10 @@ endlocal & exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_INFOSCHEMA"
-
-if "%SQLITE_ENABLE_ENVIRON%"=="1" (set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ENVIRON")
-
-set SOURCES=^
-    "%CACHEDIR%\SQLiteInfoSchema\src\infoschema.c"
-
-set MISC_EXT=^
-    "infoschema.c"
-
-call "%TOOLDIR%\stage_sources.bat" "%~nx0"
+:: The same pair selects the compiler guard and verifies the staged initializer.
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" INFOSCHEMA "%CACHEDIR%\SQLiteInfoSchema\src\infoschema.c"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-
-echo %INFO% ========== Set EXTRA_SRC for extended SQLite build ===========
-
-set EXTRA_SRC=%EXTRA_SRC% ^
-    ""%TSRC%\infoschema.c""
+if "%SQLITE_ENABLE_ENVIRON%"=="1" (set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ENVIRON")
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~

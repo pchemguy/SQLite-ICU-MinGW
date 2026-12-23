@@ -1,8 +1,39 @@
-# Extract the FP16 archive recorded by this hook and install its headers in tsrc.
+# Install a fresh directory by rename. Keep the previous tree beside the
+# destination until installation succeeds. Never copy through header links.
+install_fp16_tree() {
+    local incoming=$1 dest=$tsrc/fp16 backup
+    if [[ ! -e $dest ]]; then
+        mv -T -- "$incoming" "$dest"
+        return
+    fi
+    backup=$(mktemp -d -- "$tsrc/.fp16.XXXXXXXX")
+    mv -T -- "$dest" "$backup/previous"
+    if ! mv -T -- "$incoming" "$dest"; then
+        mv -T -- "$backup/previous" "$dest" ||
+            die "Cannot restore FP16 headers. Previous tree retained at $backup/previous"
+        rmdir -- "$backup"
+        die "Cannot install FP16 headers: $dest"
+    fi
+    rm -rf -- "${backup:?}"
+}
+
+# The archive is unpacked in the run's private workspace. Move only the
+# public header and its matching subtree, leaving other tsrc entries alone.
 stage_fp16_headers() {
     local headers
-    headers=$(unpack_zip "$fp16" "${work:?}/fp16" include/fp16/fp16.h include/fp16/bitcasts.h include/fp16/macros.h)
-    cp -R -- "$headers/include/." "${tsrc:?}/"
+    headers=$(unpack_zip "$fp16" "${work:?}/fp16" include/fp16.h include/fp16/fp16.h include/fp16/bitcasts.h include/fp16/macros.h)
+    [[ -d $tsrc && ! -L $tsrc && ! -L $tsrc/fp16 &&
+       ( ! -e $tsrc/fp16 || -d $tsrc/fp16 ) && ! -L $tsrc/fp16.h &&
+       ( ! -e $tsrc/fp16.h || -f $tsrc/fp16.h ) ]] ||
+        die "Invalid FP16 staging destination under $tsrc"
+    [[ ! -L $headers && ! -L $headers/include && ! -L $headers/include/fp16 &&
+       -f $headers/include/fp16.h && ! -L $headers/include/fp16.h ]] ||
+        die "Invalid FP16 include tree"
+    local invalid
+    invalid=$(find "$headers/include/fp16" ! -type f ! -type d -print -quit)
+    [[ -z $invalid ]] || die "Unexpected FP16 entry: $invalid"
+    install_fp16_tree "$headers/include/fp16"
+    mv -fT -- "$headers/include/fp16.h" "$tsrc/fp16.h"
 }
 
 : "${SQLITE_ENABLE_PBLOB=1}"

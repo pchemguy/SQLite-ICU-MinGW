@@ -103,6 +103,9 @@ exit /b %_EXIT_STATUS%
 :: ============================================================================
 :MSVS_LOCATIONS
 
+:: Isolate DIR defaults without localizing the subsequent vcvars activation.
+setlocal
+set "DIRCMD="
 set "_EXIT_STATUS=0"
 
 for %%P in (
@@ -114,7 +117,7 @@ for %%P in (
     for /f "usebackq delims=" %%Y in (`dir /b /ad /O:-N "%%~P" 2^>nul`) do (
         for /d %%E in ("%%~P\%%Y\*") do (
             if exist "%%~fE\%VCVARS64%" (
-               set "_VCVARS=%%~fE\%VCVARS64%"
+               endlocal & set "_VCVARS=%%~fE\%VCVARS64%"
                exit /b 0
             )
         )
@@ -409,6 +412,8 @@ endlocal & exit /b %EXIT_STATUS%
 :: ============================================================================
 :CHECK_ICU_MACHINE
 
+setlocal
+set "DIRCMD="
 if not defined CONDA_PREFIX (
     echo %ERROR% USE_ICU=1 requires CONDA_PREFIX pointing to an active Conda environment.
     exit /b 1

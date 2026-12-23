@@ -426,9 +426,14 @@ verify_configured_zlib() {
     grep -Eq '^LDFLAGS\.zlib *=.*-lz' "$build/Makefile" || die 'SQLite configure did not find the required zlib.'
 }
 
-# Generate the target source tree and restage selected extensions when needed.
+# Guard the root before Make can use it. Validate the selected files even on
+# a cache hit, when no preparation callback or Tcl tool will run.
 prepare_target_sources() {
+    [[ ! -L $tsrc ]] || die "Expected a regular staging directory: $tsrc"
     prepare_target_tree
+    if (( ${#macros[@]} == 0 )); then return 0; fi
+    check_staged_paths
+    claim_extension_names
     if extensions_need_staging; then
         invalidate_extension_stamp
         copy_extension_sources
@@ -438,6 +443,8 @@ prepare_target_sources() {
         verify_dispatcher_entries
         bundle_extension_headers
         mark_extensions_ready
+    else
+        check_private_sources "${names[@]}"
     fi
 }
 
@@ -445,6 +452,24 @@ prepare_target_sources() {
 prepare_target_tree() {
     if [[ ! -s $tsrc/sqlite3.h ]]; then rm -f -- "$build/.target_source"; fi
     make_sqlite .target_source
+}
+
+# SQLite recreates tsrc on each .target_source rebuild. Claim the selected
+# basenames once per tree, before any callback can replace a core file. Keep
+# this record across failed attempts, independently of the readiness stamp.
+claim_extension_names() {
+    local record=$tsrc/.extension-sources requested=$work/extension-sources name
+    printf '%s\0' "${guard_sources[@]}" "${macros[@]}" > "$requested"
+    if [[ -e $record || -L $record ]]; then
+        [[ -f $record && ! -L $record ]] && cmp -s -- "$record" "$requested" ||
+            die "Staged extension ownership changed: $record"
+        return
+    fi
+    for name in "${guard_sources[@]}"; do
+        [[ ! -e $tsrc/$name && ! -L $tsrc/$name ]] ||
+            die "Extension basename already owned by SQLite: $name"
+    done
+    mv -T -- "$requested" "$record"
 }
 
 # Return success when selected source files or their preparation stamp are stale.
@@ -463,20 +488,28 @@ invalidate_extension_stamp() {
     rm -f -- "$extension_stamp"
 }
 
+# Reject shared inodes before in-place preparation or reuse. During a fresh
+# copy the amalgamated inputs are replaced by rename, so old hard links are safe.
+check_private_sources() {
+    local name
+    for name in "$@"; do
+        [[ ! -e $tsrc/$name || $(stat -c %h -- "$tsrc/$name") == 1 ]] ||
+            die "Expected a separate regular staged copy: $name"
+    done
+}
+
 # Reject links to the dispatcher and special files before and after callbacks.
 check_staged_paths() {
     local name
     [[ -d $tsrc && ! -L $tsrc ]] || die "Expected a regular staging directory: $tsrc"
+    [[ ! -L $tsrc/misc_ext_init.c && ( ! -e $tsrc/misc_ext_init.c || -f $tsrc/misc_ext_init.c ) ]] ||
+        die "Expected a regular dispatcher: $tsrc/misc_ext_init.c"
     for name in "${names[@]}" "${separate_names[@]}"; do
         [[ ! -L $tsrc/$name && ( ! -e $tsrc/$name || -f $tsrc/$name ) &&
             ! $tsrc/$name -ef $tsrc/misc_ext_init.c ]] ||
             die "Expected a separate regular staged copy: $name"
     done
-    # Static callbacks may copy in place. Never hand them a shared inode.
-    for name in "${separate_names[@]}"; do
-        [[ ! -e $tsrc/$name || $(stat -c %h -- "$tsrc/$name") == 1 ]] ||
-            die "Expected a separate regular staged copy: $name"
-    done
+    check_private_sources misc_ext_init.c "${separate_names[@]}"
 }
 
 # Finish copying the whole group before replacing any destination. Renames
@@ -514,6 +547,7 @@ generate_extension_dispatcher() {
     local index
     local -a pairs=()
     check_staged_paths
+    check_private_sources "${names[@]}"
     for index in "${!macros[@]}"; do
         pairs+=("${macros[index]}" "${guard_sources[index]}")
     done

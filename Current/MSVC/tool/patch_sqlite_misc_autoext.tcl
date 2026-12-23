@@ -35,6 +35,9 @@
 #   including conditional statements, comments and same-line registration calls.
 #   The loadable wrapper forwards all three arguments. The core wrapper releases
 #   any SQLite-allocated diagnostic and returns the status to the dispatcher.
+#   Splice continued lines before scanning comments and macros. Map edits
+#   back to the original byte sequence. Macro names must not claim the
+#   generated core entry or private helper.
 #   Use a dedicated adapter for custom calling conventions, direct API-table
 #   access or alternative definitions. This scanner does not evaluate #if.
 #
@@ -42,6 +45,8 @@
 #   Each guarded declaration records the staged path. A retry must match the
 #   owner, symbol and guard. Untagged declarations are retained. An "unknown
 #   source" conflict requires regenerating the dispatcher from known inputs.
+#   Accept a missing dispatcher, an intact generated one or a complete list
+#   of legacy untagged declarations. Refuse links and inconsistent dispatchers.
 #   Missing, unrecognized, ambiguous or conflicting inputs fail before this
 #   invocation writes anything. Each installation is independent, with rollback
 #   on Windows Jim. Earlier replacements, hook calls and copies remain in effect.
@@ -143,10 +148,22 @@ proc initializer_body {code opening} {
     error "unterminated initializer body"
 }
 
+# Map a logical token boundary to the original file. Only the few boundaries
+# used to insert wrappers need this translation. Keep scanning iterative.
+proc original_offset {text offset} {
+    foreach span [regexp -all -inline -indices {\\\r?\n} $text] {
+        lassign $span start end
+        if {$start > $offset} { break }
+        incr offset [expr {$end - $start + 1}]
+    }
+    return $offset
+}
+
 # Return the initializer stem, guard and any edits required by this source.
 # A declaration without a body is never sufficient, even on a retry.
 proc inspect_module {text} {
-    set masked [mask_c $text]
+    # C line splicing precedes tokenization, including comment delimiters.
+    set masked [mask_c [regsub -all {\\\r?\n} $text ""]]
     set code [definition_view $masked]
     set pattern {(^|[^a-zA-Z0-9_])(int\s+(sqlite3_[a-zA-Z0-9_]+_init|sqlite3[A-Z][a-zA-Z0-9_]*Init)\s*\(([^();{}]*)\)\s*\{)}
     set loader ""
@@ -206,6 +223,7 @@ proc inspect_module {text} {
     if {![regexp {#\s*ifdef\s+SQLITE_CORE\s*$} $prefix] &&
         ![regexp "#\\s*define\\s+$symbol\\s+${symbol}_Standalone" $prefix]} {
         set alias "\n#ifndef SQLITE_CORE\n# define $symbol ${symbol}_Standalone\n#endif\n"
+        set core_start [original_offset $text $core_start]
         set text "[string range $text 0 $core_start-1]$alias[string range $text $core_start end]"
     }
     return [list $camel $guard $text]
@@ -245,6 +263,12 @@ proc adapt_loader {text masked code first opening camel db err api} {
     if {[regexp [format {(^|[^a-zA-Z0-9_])%s([^a-zA-Z0-9_]|$)} $impl] $code]} {
         error "reserved helper $impl is already in use"
     }
+    set macro [format {(^|\n)[ \t]*#[ \t]*define[ \t]+(%s|%s)([^a-zA-Z0-9_]|$)} $symbol $impl]
+    if {[regexp $macro $masked - - taken]} {
+        error "reserved identifier $taken is already a macro"
+    }
+    set first [original_offset $text $first]
+    set opening [original_offset $text $opening]
     set result [string range $text 0 $first-1]
     append result [format {
 static int %s(sqlite3*, char**, const sqlite3_api_routines*);
@@ -372,77 +396,97 @@ proc prepare_module {filepath registry_var changes_var {expected ""}} {
     }
 }
 
-# Read the original guard and owner from each declaration. Json2Text alone
-# cannot distinguish SQLITE_ENABLE_JSON2_TEXT from SQLITE_ENABLE_JSON2TEXT.
-# Retain untagged declarations, but never assume they belong to a new input.
+# Compare the complete generated record, including the calls and list, with
+# the declarations we recovered. Never silently discard an unmatched block.
+# Also accept legacy input consisting solely of untagged guarded prototypes.
 proc load_existing_registry {outfile registry_var} {
     upvar 1 $registry_var registry
-    if {![file exists $outfile]} { return }
-    set content [read_module_text $outfile]
-    set pattern [string cat \
-        {(/\* Source: ([^\r\n]+) \*/\s+)?} \
+    if {![plain_file_exists $outfile]} { return }
+    set content [string map [list "\r\n" "\n"] [read_module_text $outfile]]
+    set declaration [string cat \
         {#ifdef\s+SQLITE_ENABLE_([A-Z0-9_]+)\s+} \
-        {int\s+sqlite3([A-Za-z0-9_]+)Init\s*\(\s*sqlite3\s*\*\s*\)\s*;}]
+        {int\s+sqlite3([A-Za-z0-9_]+)Init\s*\(\s*sqlite3\s*\*\s*\)\s*;\s*#endif}]
+    set pattern [string cat {(/\* Source: ([^\r\n]+) \*/\s+)?} $declaration]
+    set modules {}
     foreach {- - source upper camel} [regexp -all -inline $pattern $content] {
         register_module registry $camel $upper $source
+        lappend modules [list $camel $upper $source]
+    }
+    if {![llength $modules]} {
+        error "$outfile: malformed dispatcher (no complete declarations)"
+    }
+    if {[string trim [regsub -all $declaration $content ""]] eq ""} { return }
+    set expected [dispatcher_text $modules]
+    set actual [string trimright $content "\n"]
+    if {$actual ne $expected} {
+        foreach line [split $actual "\n"] wanted [split $expected "\n"] {
+            if {$line ne $wanted} {
+                error "$outfile: malformed dispatcher near '$line' (expected '$wanted')"
+            }
+        }
+        error "$outfile: malformed dispatcher"
     }
 }
 
 # SQLite's json_each accepts a trailing comma in a nonempty JSON5 array.
-proc emit_autoext_list {fp registered_modules} {
-    puts $fp "\n/* Comma-terminated entries for a JSON5 array. */"
+proc autoext_list_text {registered_modules} {
+    set lines {}
+    lappend lines "\n/* Comma-terminated entries for a JSON5 array. */"
     set items {}
     foreach module $registered_modules {
         lassign $module mod_camel mod_upper
         set item SQLITE_AUTOEXT_ITEM_$mod_upper
         lappend items $item
 
-        puts $fp "#ifdef SQLITE_ENABLE_$mod_upper"
-        puts $fp [format {# define %s "\"%s\","} $item [string tolower $mod_upper]]
-        puts $fp "#else"
-        puts $fp "# define $item \"\""
-        puts $fp "#endif"
+        lappend lines "#ifdef SQLITE_ENABLE_$mod_upper"
+        lappend lines [format {# define %s "\"%s\","} $item [string tolower $mod_upper]]
+        lappend lines "#else"
+        lappend lines "# define $item \"\""
+        lappend lines "#endif"
     }
 
     set continuation " \\\n    "
-    puts $fp "\n#define SQLITE_AUTOEXT_LIST$continuation[join $items $continuation]"
+    lappend lines "\n#define SQLITE_AUTOEXT_LIST$continuation[join $items $continuation]"
+    return [join $lines "\n"]
 }
 
-# Stream the dispatcher to the reserved staging channel.
-proc emit_dispatcher {fp registered_modules} {
-    puts $fp "/*"
-    puts $fp "** Generated by patch_sqlite_misc_autoext.tcl."
-    puts $fp "** sqlite3ExtraAutoExtInit is the per-connection extension dispatcher."
-    puts $fp "*/\n"
+# Use the same canonical layout for both validation and installation.
+proc dispatcher_text {registered_modules} {
+    set lines {}
+    lappend lines "/*"
+    lappend lines "** Generated by patch_sqlite_misc_autoext.tcl."
+    lappend lines "** sqlite3ExtraAutoExtInit is the per-connection extension dispatcher."
+    lappend lines "*/\n"
 
     # Keep each owner with its guarded declaration across patcher invocations.
     foreach module $registered_modules {
         lassign $module mod_camel mod_upper source
-        if {$source ne ""} { puts $fp "/* Source: $source */" }
-        puts $fp "#ifdef SQLITE_ENABLE_${mod_upper}"
-        puts $fp "int sqlite3${mod_camel}Init(sqlite3*);"
-        puts $fp "#endif"
+        if {$source ne ""} { lappend lines "/* Source: $source */" }
+        lappend lines "#ifdef SQLITE_ENABLE_${mod_upper}"
+        lappend lines "int sqlite3${mod_camel}Init(sqlite3*);"
+        lappend lines "#endif"
     }
 
-    puts $fp "\nint sqlite3ExtraAutoExtInit(sqlite3 *db){"
-    puts $fp "  int rc = SQLITE_OK;"
+    lappend lines "\nint sqlite3ExtraAutoExtInit(sqlite3 *db){"
+    lappend lines "  int rc = SQLITE_OK;"
 
     # Dispatcher block
     foreach module $registered_modules {
         lassign $module mod_camel mod_upper
-        puts $fp "#ifdef SQLITE_ENABLE_${mod_upper}"
-        puts $fp "  if( rc==SQLITE_OK ) rc = sqlite3${mod_camel}Init(db);"
-        puts $fp "#endif"
+        lappend lines "#ifdef SQLITE_ENABLE_${mod_upper}"
+        lappend lines "  if( rc==SQLITE_OK ) rc = sqlite3${mod_camel}Init(db);"
+        lappend lines "#endif"
     }
 
-    puts $fp "  return rc;"
-    puts $fp "}"
-    emit_autoext_list $fp $registered_modules
+    lappend lines "  return rc;"
+    lappend lines "}"
+    lappend lines [autoext_list_text $registered_modules]
+    return [join $lines "\n"]
 }
 
 proc generate_dispatcher {outfile registered_modules} {
     with_staged_file $outfile fp {
-        emit_dispatcher $fp $registered_modules
+        puts $fp [dispatcher_text $registered_modules]
     }
     puts "\nGenerated '$outfile' with dispatcher sqlite3ExtraAutoExtInit."
 }
@@ -452,7 +496,7 @@ proc generate_dispatcher {outfile registered_modules} {
 # MAIN PIPELINE ORCHESTRATOR
 # ==============================================================================
 
-# NMake may supply a packed list. GCC passes literal guard and filename pairs.
+# Only filename-only mode accepts packed lists. Drivers use literal pairs.
 proc unpack_files {arguments} {
     set files {}
     foreach arg $arguments {

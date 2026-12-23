@@ -271,3 +271,87 @@ def test_reserved_dispatcher(tmp_path, patch):
     patch(src.name, errors=(src.name, "sqlite3ExtraAutoExtInit"))
     assert src.read_text() == loadable("extra_auto_ext")
     assert not (tmp_path / "misc_ext_init.c").exists()
+
+
+@pytest.mark.parametrize("bad", ["truncated", "guard", "call", "list", "empty"])
+def test_corrupt_registry_preserves_pending_inputs(tmp_path, patch, bad):
+    first = tmp_path / "first.c"
+    candidate = tmp_path / "second.c"
+    first.write_text(loadable("first"))
+    candidate.write_text(loadable("second"))
+    patch(first)
+    dispatcher = tmp_path / "misc_ext_init.c"
+    text = dispatcher.read_text()
+    changes = {
+        "truncated": ("FirstInit(sqlite3*);", "FirstInit("),
+        "guard": ("SQLITE_ENABLE_FIRST", "SQLITE_ENABLE_WRONG"),
+        "call": ("sqlite3FirstInit(db)", "sqlite3OtherInit(db)"),
+        "list": ("SQLITE_AUTOEXT_ITEM_FIRST", "SQLITE_AUTOEXT_ITEM_OTHER"),
+        "empty": (text, ""),
+    }
+    broken = text.replace(*changes[bad], 1)
+    assert broken != text
+    dispatcher.write_text(broken)
+    snapshot = {p: p.read_bytes() for p in (first, candidate, dispatcher)}
+    patch(candidate, errors=("misc_ext_init.c", "malformed dispatcher"))
+    assert all(p.read_bytes() == data for p, data in snapshot.items())
+
+
+@pytest.mark.parametrize("kind", ["live", "dangling", "directory"])
+def test_dispatcher_itself_must_be_regular(tmp_path, patch, kind):
+    output = tmp_path / "misc_ext_init.c"
+    other = tmp_path / "other.c"
+    if kind == "directory":
+        output.mkdir()
+    else:
+        if kind == "live":
+            other.write_text("#ifdef SQLITE_ENABLE_OLD\nint sqlite3OldInit(sqlite3*);\n#endif\n")
+        try:
+            output.symlink_to(other.name)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    src = tmp_path / "demo.c"
+    src.write_text(loadable("demo"))
+    before = other.read_bytes() if other.exists() else None
+    patch(src, errors=("misc_ext_init.c",))
+    assert src.read_text() == loadable("demo")
+    assert output.is_dir() if kind == "directory" else output.is_symlink()
+    assert (other.read_bytes() if other.exists() else None) == before
+
+
+@pytest.mark.parametrize("macro", ["sqlite3DemoInitBody(x,y,z) 0", "sqlite3DemoInitBody value",
+                                  "sqlite3DemoInit function", "sqlite3DemoInitBo\\\ndy 42"])
+def test_reserved_macro_names(tmp_path, patch, macro):
+    source = tmp_path / "demo.c"
+    source.write_text("#define " + macro + "\n" + loadable("demo"))
+    before = source.read_bytes()
+    patch(source, errors=("reserved identifier", "macro"))
+    assert source.read_bytes() == before and not (tmp_path / "misc_ext_init.c").exists()
+
+
+@pytest.mark.parametrize("eol", ["\r\n", "\n"])
+def test_spliced_comments_and_macro_bodies(tmp_path, patch, eol):
+    """C removes line continuations before tokenization, but edits keep the source."""
+    source = tmp_path / "demo.c"
+    prefix = ("#define EXAMPLE sqlite3DemoInitBody\n/\\\n* int sqlite3_ghost_init(void){} *\\\n/\n"
+              "/\\\n/ int sqlite3_fake_init(void){}\n")
+    body = loadable("demo").replace("sqlite3_demo_init", "sqlite3_de\\\nmo_init")
+    source.write_bytes((prefix + body).replace("\n", eol).encode())
+    patch(source)
+    assert source.read_text().startswith(prefix)
+    assert "sqlite3_de\\\nmo_init" in source.read_text()
+    assert "sqlite3DemoInit(db)" in (tmp_path / "misc_ext_init.c").read_text()
+    before = source.read_bytes()
+    patch(source)
+    assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("guards", [("RENAMED", "BETA"), ("BETA", "ALPHA")])
+def test_guard_pairs_fail_before_source_changes(tmp_path, patch, guards):
+    for name in ("alpha", "beta"):
+        (tmp_path / f"{name}.c").write_text(loadable(name))
+    patch("--expect-guards", guards[0], "alpha.c", guards[1], "beta.c",
+          errors=("alpha.c", "SQLITE_ENABLE_" + guards[0], "SQLITE_ENABLE_ALPHA"))
+    for name in ("alpha", "beta"):
+        assert (tmp_path / f"{name}.c").read_text() == loadable(name)
+    assert not (tmp_path / "misc_ext_init.c").exists()

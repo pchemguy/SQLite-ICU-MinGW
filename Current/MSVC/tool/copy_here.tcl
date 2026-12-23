@@ -3,11 +3,15 @@
 # copy_here.tcl -- Stage files for SQLite or copy files and directories here.
 #
 # The MSVC build uses --files-to with an existing destination directory and
-# literal source filenames. Copy in binary mode, flush, close and verify the
-# size of each staged file before installation. Stop on the first failure.
-# Earlier successful copies remain in place.
+# literal source filenames. Pass --owner with the hook or stock group name
+# to reserve all destination basenames before replacing any source. Without
+# --owner, this mode also supports replacing unrelated ordinary files.
+# Copy in binary mode, flush, close and verify the size of each staged file
+# before installation. Stop on the first failure. Earlier successful copies
+# remain in place.
 #
-# Without --files-to, copy into the current directory. Each argument may be:
+# Without --files-to, copy into the current directory. The PBLOB hook uses
+# this mode for fp16.h and its companion tree. Each argument may be:
 #   * a literal file path
 #   * a literal directory path
 #   * a glob pattern matching files and/or directories
@@ -24,7 +28,7 @@
 # Full Tcl handles its own recursive copies.
 #
 # Usage:
-#   jimsh0 copy_here.tcl --files-to DIR FILE ?FILE ...?
+#   jimsh0 copy_here.tcl --files-to DIR ?--owner NAME? FILE ?FILE ...?
 #   tclsh copy_here.tcl PATH_OR_GLOB ?PATH_OR_GLOB ...?
 #
 # Examples:
@@ -36,7 +40,7 @@
 source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tcl]
 
 proc usage {{channel stdout}} {
-    puts $channel "Usage: jimsh0 copy_here.tcl --files-to DIR FILE ?FILE ...?"
+    puts $channel "Usage: jimsh0 copy_here.tcl --files-to DIR ?--owner NAME? FILE ?FILE ...?"
     puts $channel "Usage: tclsh copy_here.tcl PATH_OR_GLOB ?PATH_OR_GLOB ...?"
     puts $channel ""
     puts $channel "Use --files-to for literal files and an existing destination directory."
@@ -184,7 +188,21 @@ if {[lindex $argv 0] eq "--files-to"} {
     if {![file isdirectory $dest]} { error "expected an existing directory: $dest" }
     msvc_require_plain_path $dest
     set destinationDir [file normalize $dest]
-    foreach arg [lrange $argv 2 end] {
+    set inputs [lrange $argv 2 end]
+    if {[lindex $inputs 0] eq "--owner"} {
+        if {[llength $inputs] < 3} { usage stderr; exit 2 }
+        set owner [lindex $inputs 1]
+        set inputs [lrange $inputs 2 end]
+        set paths {}
+        foreach arg $inputs {
+            set path [string map {\\ /} $arg]
+            if {![file isfile $path]} { error "expected a regular file: $path" }
+            msvc_require_plain_path $path
+            lappend paths $path
+        }
+        claim_staged_sources $destinationDir $owner $paths
+    }
+    foreach arg $inputs {
         set path [string map {\\ /} $arg]
         if {![file isfile $path]} { error "expected a regular file: $path" }
         if {[catch {copyOne $path $destinationDir 1} message]} {

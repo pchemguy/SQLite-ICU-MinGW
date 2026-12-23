@@ -13,6 +13,8 @@
 # or reports the backup path if restoration fails. Each file is independent.
 # MSVC's bootstrap Jim uses CMD to check existing path components, including
 # the staging root. Cache listings only while inspecting pre-existing inputs.
+# Validate registry files before reading them. On MSVC, reserve the selected
+# extension basenames in tsrc so a hook cannot replace an upstream source.
 # Concurrent writers and recovery from process termination are out of scope.
 #===============================================================================
 
@@ -78,6 +80,7 @@ proc msvc_bootstrap_jim {} {
 # MSVC Jim passes exec to system() and does not capture stdout. The space in
 # the reserved output name forces Jim to quote it. Reject CMD expansions.
 proc msvc_directory {directory {mode all}} {
+  global msvc_rejected_rows
   set here [pwd]
   set fd [open_sibling [file join $here {.jim dir}] tmp listing]
   try {
@@ -112,7 +115,12 @@ proc msvc_directory {directory {mode all}} {
         }
         if {$name in {{} . ..}} { continue }
         if {[string first / $name] >= 0 || [string first : $name] >= 0} {
-          if {$mode eq "lookup"} { continue }
+          if {$mode eq "lookup"} {
+            # Keep only the row for a matching leaf if verification fails.
+            set key [path_compare_form [file join $parent [file tail $name]]]
+            set msvc_rejected_rows($key) $row
+            continue
+          }
           error "unexpected directory entry for $directory: [list $row]"
         }
         if {$local && [string equal -nocase $name $output]} { continue }
@@ -134,7 +142,7 @@ proc msvc_directory {directory {mode all}} {
 # Pass existing names only. For a new output, check its existing parent.
 proc msvc_require_plain_path {path} {
   if {![msvc_bootstrap_jim]} { return }
-  global msvc_plain_names
+  global msvc_plain_names msvc_rejected_rows
   set here [file normalize .]
   set node [file normalize [string map {\\ /} $path]]
   set components {}
@@ -152,8 +160,82 @@ proc msvc_require_plain_path {path} {
       set msvc_plain_names($key) [msvc_directory $parent lookup]
     }
     if {[lsearch -exact -nocase $msvc_plain_names($key) [file tail $node]] < 0} {
-      error "$node: cannot verify a regular entry (symbolic link or other reparse point)"
+      set detail ""
+      set entry [path_compare_form $node]
+      if {[info exists msvc_rejected_rows($entry)]} {
+        set detail " (rejected row [list $msvc_rejected_rows($entry)] in $parent)"
+      }
+      error "$node: cannot verify a regular entry (symbolic link or other reparse point)$detail"
     }
+  }
+}
+
+# Return false only for a missing name. Jim's stat can follow even the final
+# symlink, and stat alone cannot distinguish a dangling link from absence.
+proc plain_file_exists {path} {
+  set parent [file dirname $path]
+  set leaf [file tail $path]
+  if {![file exists $path]} {
+    if {[msvc_bootstrap_jim]} {
+      # Reserve the listing in the output directory. Even an empty tsrc
+      # then has a match for DIR /B /A. The reader excludes its own file.
+      set here [pwd]
+      try {
+        cd $parent
+        set names [msvc_directory .]
+      } finally {
+        cd $here
+      }
+      if {[lsearch -exact -nocase $names $leaf] < 0} { return 0 }
+    } elseif {$::tcl_platform(engine) eq "Jim"} {
+      if {[lsearch -exact [readdir $parent] $leaf] < 0} { return 0 }
+    } elseif {[catch {file lstat $path st}]} {
+      return 0
+    }
+    error "$path: dangling symbolic link or inaccessible entry"
+  }
+  if {[msvc_bootstrap_jim]} {
+    msvc_require_plain_path $path
+  } else {
+    set entry [path_compare_form [file join [file normalize $parent] $leaf]]
+    if {[file type $path] eq "link" ||
+        $entry ne [path_compare_form [normalize_existing $path]]} {
+      error "$path: symbolic link instead of a regular file"
+    }
+  }
+  if {![file isfile $path]} { error "$path: expected a regular file" }
+  return 1
+}
+
+# A fresh .target_source tree contains SQLite-owned files only. Claim the
+# entire group before copying. A retry must name the same hook and source.
+# Store data as a Tcl dictionary, never as an executable script.
+proc claim_staged_sources {dir owner inputs} {
+  set record [file join $dir .extension-owners]
+  set owners {}
+  if {[plain_file_exists $record]} {
+    set fp [open $record r]
+    try { set owners [read $fp] } finally { close $fp }
+    dict size $owners
+  }
+  set changed 0
+  foreach source $inputs {
+    set name [file tail $source]
+    set key [path_compare_form $name]
+    set identity [list [path_compare_form $owner] [path_compare_form [file normalize $source]]]
+    set dest [file join $dir $name]
+    if {$key in {misc_ext_init.c .extension-owners}} { error "$name: reserved staged name" }
+    if {[dict exists $owners $key]} {
+      if {[dict get $owners $key] ne $identity} { error "$name: conflicting staged source owner" }
+      if {[file exists $dest]} { plain_file_exists $dest }
+    } else {
+      if {[file exists $dest]} { error "$name: staged name already owned by SQLite" }
+      dict set owners $key $identity
+      set changed 1
+    }
+  }
+  if {$changed} {
+    with_staged_file $record fp { puts -nonewline $fp $owners }
   }
 }
 

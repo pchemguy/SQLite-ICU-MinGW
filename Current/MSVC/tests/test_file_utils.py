@@ -114,7 +114,8 @@ def test_dispatcher_rollback(tmp_path, run):
     module = tmp_path / "plugin.c"
     module.write_text("int sqlite3PluginInit(sqlite3 *db){return 0;}\n")
     dispatcher = tmp_path / "misc_ext_init.c"
-    dispatcher.write_bytes(b"/* previous dispatcher */\n")
+    previous = b"#ifdef SQLITE_ENABLE_PRIOR\nint sqlite3PriorInit(sqlite3*);\n#endif\n"
+    dispatcher.write_bytes(previous)
     wrapper = tmp_path / "dispatcher.tcl"
     wrapper.write_text("""
 set patcher [lindex $argv 0]
@@ -132,7 +133,7 @@ proc file {op args} {
 source $patcher
 """)
     run(wrapper, TOOL / "patch_sqlite_misc_autoext.tcl", error="dispatcher install failed")
-    assert dispatcher.read_bytes() == b"/* previous dispatcher */\n"
+    assert dispatcher.read_bytes() == previous
     assert not list(tmp_path.glob("*.tmp*"))
     run("patch_sqlite_misc_autoext.tcl", module)
     generated = dispatcher.read_text()
@@ -214,6 +215,12 @@ proc exec {args} {
                 if {![file exists omit]} { lappend names "[pwd]/tsrc" }
             }
             misc { set names {csv.c} }
+            tsrc {
+                # DIR with no matches fails. The reserved listing must be local.
+                set listing [file tail [lindex $args end]]
+                if {![file exists $listing]} { error "empty output directory" }
+                set names [list $listing]
+            }
             {source & headers} {
                 if {[file exists old.h]} { set names {old.h} } else { set names {{nested file.h} .private} }
             }
@@ -281,9 +288,10 @@ def test_msvc_jim_stock_copy_paths(tmp_path, run, simulated_jim):
     dest = tmp_path / "vec1/out/build/tsrc"
     dest.mkdir(parents=True)
     (source / "csv.c").write_bytes(b"original")
-    args = (simulated_jim, TOOL / "copy_here.tcl", "--files-to", dest, "csv.c")
+    args = (simulated_jim, TOOL / "copy_here.tcl", "--files-to", dest, "--owner", "ext/misc", "csv.c")
     run(*args, cwd=source)
     assert (dest / "csv.c").read_bytes() == b"original"
+    assert (dest / ".extension-owners").is_file()
 
     # With the direct entry missing, neither of the other two matches counts.
     (dest / "csv.c").write_bytes(b"keep")
@@ -434,3 +442,57 @@ source $tool
     run(wrapper, TOOL / "copy_here.tcl", failure, *options, "source/demo.c", error=message)
     assert target.read_bytes() == b"old"
     assert not list(tmp_path.glob("*.tmp*"))
+
+
+def test_staging_ownership_precedes_replacement(tmp_path, run):
+    """A group reserves only free names. A retry must be from the same owner."""
+    src = tmp_path / "source"
+    src.mkdir()
+    dest = tmp_path / "tsrc"
+    dest.mkdir()
+    (dest / "main.c").write_text("core")
+    for name in ("demo.c", "main.c", "misc_ext_init.c"):
+        (src / name).write_text("incoming")
+    args = ("copy_here.tcl", "--files-to", dest, "--owner")
+    run(*args, "one", src / "demo.c", src / "main.c", error="owned by SQLite")
+    assert (dest / "main.c").read_text() == "core"
+    assert not (dest / "demo.c").exists()
+    run(*args, "one", src / "misc_ext_init.c", error="reserved")
+    run(*args, "one", src / "demo.c")
+    (src / "demo.c").write_text("new")
+    run(*args, "another", src / "demo.c", error="conflicting staged source owner")
+    assert (dest / "demo.c").read_text() == "incoming"
+    run(*args, "one", src / "demo.c")
+    assert (dest / "demo.c").read_text() == "new"
+
+
+def test_staging_case_folded_collision(tmp_path, run):
+    """Case variants cannot reserve two different inputs on a Windows target."""
+    wrapper = tmp_path / "windows.tcl"
+    wrapper.write_text("""
+set script [lindex $argv 0]
+set argv [lrange $argv 1 end]
+set ::tcl_platform(platform) windows
+source $script
+""")
+    src = tmp_path / "source"
+    src.mkdir()
+    dest = tmp_path / "tsrc"
+    dest.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (src / "one.c").touch()
+    (other / "ONE.c").touch()
+    run(wrapper, TOOL / "copy_here.tcl", "--files-to", dest, "--owner", "group",
+        src / "one.c", other / "ONE.c", error="conflicting staged source owner")
+    assert not list(dest.iterdir())
+
+
+def test_msvc_jim_rejects_dispatcher_reparse(tmp_path, run, simulated_jim):
+    """The modeled plain directory listing deliberately omits the registry."""
+    registry = tmp_path / "misc_ext_init.c"
+    original = "#ifdef SQLITE_ENABLE_OLD\nint sqlite3OldInit(sqlite3*);\n#endif\n"
+    registry.write_text(original)
+    (tmp_path / "real.c").write_text("int sqlite3RealInit(sqlite3 *db){return 0;}\n")
+    run(simulated_jim, TOOL / "patch_sqlite_misc_autoext.tcl", "real.c", error="reparse point")
+    assert registry.read_text() == original
