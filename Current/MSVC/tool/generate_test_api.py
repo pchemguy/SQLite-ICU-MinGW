@@ -66,6 +66,8 @@ Typical Windows invocation::
 The module is both executable and importable. Importing it exposes the parsing,
 normalization, validation, rendering, and file-management procedures for direct
 unit testing.
+
+https://chatgpt.com/c/6a683465-21cc-83eb-942f-54fe28dfe936
 """
 
 from __future__ import annotations
