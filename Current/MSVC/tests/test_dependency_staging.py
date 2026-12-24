@@ -360,6 +360,30 @@ def test_stage_pairs_define_the_same_compiler_switches(tmp_path, guards):
         assert not (tmp_path / "tsrc/misc_ext_init.c").exists()
 
 
+@pytest.mark.parametrize("args,trace", [
+    ('--header "helper.h"', []),
+    ('--plain "helper.c" --header', []),
+    ('--plain "helper.c" --header "helper.h"', [COPY, BUNDLE]),
+    ('DEMO "demo.c" --plain "helper.c"', [COPY, PATCH, BUNDLE]),
+])
+def test_failed_stage_preserves_all_source_lists(tmp_path, staging_tools, args, trace):
+    (tmp_path / "stage.bat").write_text(
+        '@echo off\nset "OPT_XTRA=-DKEEP"\nset "EXTRA_SRC=first.c"\nset "PLAIN_SRC=second.c"\n'
+        f'call "%TOOLDIR%\\stage_sources.bat" group {args}\n'
+        'set "RC=%ERRORLEVEL%"\necho after=[%OPT_XTRA%][%EXTRA_SRC%][%PLAIN_SRC%]\n'
+        'exit /b %RC%\n'
+    )
+    result = subprocess.run(
+        [os.environ["COMSPEC"], "/d", "/c", "stage.bat"], cwd=tmp_path,
+        env=dict(os.environ, **staging_tools, OUT=str(tmp_path), FAIL_SCRIPT=BUNDLE, FAIL_CODE="37"),
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == (37 if trace else 1)
+    assert "after=[-DKEEP][first.c][second.c]" in result.stdout
+    log = tmp_path / "trace"
+    assert (log.read_text().splitlines() if log.exists() else []) == trace
+
+
 @pytest.fixture(scope="module")
 def failing_command(tmp_path_factory):
     """Trace calls and return a distinct nonzero status without installing 7-Zip."""

@@ -650,7 +650,15 @@ With `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` selects the following 15 modules from 
 
 ### Source-preparation tools
 
-The driver and the four amalgamated project hooks call [`stage_sources.bat`](tool/stage_sources.bat) with the caller name and one or more `GUARD "source path"` pairs. For each pair, the helper derives the staged basename and uses the same suffix for the compiler definition and the initializer check. It copies the group, changes to `%TSRC%`, checks and patches the whole group, then bundles its local includes. Only a successful group appends definitions to `OPT_XTRA` and staged paths to `EXTRA_SRC`. The Vec1 hook uses its own adapter and the same initializer patcher.
+The driver and the four bundled hooks for amalgamated extensions call [`stage_sources.bat`](tool/stage_sources.bat) with an owner followed by pairs of arguments. Use `ext/misc` for the stock group or `%~nx0` in a hook. Supply at least one C source. The helper stages each file under its basename in `%TSRC%`.
+
+| Argument pair | How the helper uses the file |
+|---|---|
+| `ROT "rot13.c"` | Checks the initializer against the guard suffix `ROT`, adds `-DSQLITE_ENABLE_ROT` to `OPT_XTRA` and appends the source to `EXTRA_SRC`. |
+| `--plain "helper.c"` | Bundles C code that needs no SQLite registration. The path goes into `PLAIN_SRC` for the driver to append after the dispatcher decision. |
+| `--header "helper.h"` | Stages a local include with the same ownership checks. The bundler follows it from the C sources. Headers stay out of both source lists. |
+
+One call can mix all three kinds of input. The helper copies the entire group, changes to `%TSRC%`, passes only the guarded sources to the initializer patcher, then bundles all C sources. A group without guarded sources skips the patcher. The helper publishes compiler definitions and both source lists only after the bundle succeeds. Vec1 uses its own adapter and the same initializer patcher.
 
 SQLite’s `jimsh0.exe` runs the following tools.
 
@@ -724,15 +732,17 @@ Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. Witho
 
 The batch entry point `:MAIN` coordinates the build. Both compilation paths share one generated C dispatcher. With `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit`, SQLite calls that dispatcher on each new connection. Applications need no extension DLL or `.load` command.
 
-The driver prepares the 15 `ext/misc` modules as one group when `SQLITE_EXTRA=1`. It then runs the enabled project hooks. Each group contributes to the same [registry](#initializer-names-and-collisions). The [source-preparation tools](#source-preparation-tools) bundle headers only for sources entering `sqlite3.c`. Static hooks register their initializers here and supply their own compilation rules.
+The driver prepares the 15 `ext/misc` modules as one group when `SQLITE_EXTRA=1`. It then runs the enabled project hooks. All registered extensions share one [registry](#initializer-names-and-collisions). The [source-preparation tools](#source-preparation-tools) bundle headers only for sources entering `sqlite3.c`. Static hooks register their initializers here and supply their own compilation rules.
 
 | Order | What determines it | Effect |
 |---|---|---|
-| Source order in `sqlite3.c` | `Makefile.msc` passes `EXTRA_SRC` to `mksqlite3c.tcl`. | The `ext/misc` sources come first, followed by the dispatcher and then the amalgamated project sources. RegexpMatches can use `regexp.c` because its implementation appears earlier in the same translation unit. |
+| Source order in `sqlite3.c` | `Makefile.msc` passes `EXTRA_SRC` to `mksqlite3c.tcl`. | The `ext/misc` sources come first, followed by the dispatcher when needed, then the guarded project sources and finally any plain C sources. RegexpMatches can use `regexp.c` because its implementation appears earlier in the same translation unit. |
 | Object order at link time | [Static hooks](#static-extension-hooks) append their objects to `TLIBS` in the order the driver calls the hooks. | The caller’s link inputs come first. Each hook controls the order of its own objects. |
 | Initialization order on each connection | The patcher sorts by initializer stem (`Alpha` in `sqlite3AlphaInit`). | The dispatcher calls enabled initializers in that order and stops at the first error. Hook filenames do not determine this order. |
 
 With `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` appends the `ext/misc` files and dispatcher to `EXTRA_SRC` and sets `SQLITE_EXTRA_AUTOEXT`. Otherwise, `:EXTRA_SRC_THIRD` prepends the dispatcher and sets the definition when either `EXTRA_SRC` or `STATIC_EXTRA` is nonempty. If only static hooks are selected, `EXTRA_SRC` contains just the dispatcher.
+
+The driver then appends `PLAIN_SRC` to `EXTRA_SRC`. A hook that stages only plain C can therefore add code to `sqlite3.c` without generating `misc_ext_init.c` or defining `SQLITE_EXTRA_AUTOEXT`. Appending directly to `EXTRA_SRC` in a hook still requests the dispatcher.
 
 The dispatcher defines `SQLITE_AUTOEXT_LIST` for later sources in the amalgamation. Each defined initializer guard contributes a quoted lowercase name followed by a comma. [InfoSchema](https://github.com/pchemguy/SQLiteInfoSchema#autoexts-optional) supplies the array brackets and the selected SQLite built-ins.
 
@@ -743,20 +753,23 @@ A static hook selects separately compiled objects for the SQLite archive, DLL, a
 | Variable | Contents after all hooks run | Consumer |
 |---|---|---|
 | `EXTRA_SRC` | Ordered amalgamated source paths, including `misc_ext_init.c` when needed | SQLite’s amalgamation generator |
+| `PLAIN_SRC` | Staged plain C paths in hook order | `:EXTRA_SRC_THIRD` appends them to `EXTRA_SRC` after selecting the dispatcher |
 | `OPT_XTRA` | SQLite compiler definitions, including each initializer guard | Upstream compiler settings |
 | `STATIC_EXTRA` | `1` if any static hook needs the dispatcher, otherwise undefined | `:EXTRA_SRC_THIRD` checks the flag when deciding whether to include `misc_ext_init.c` |
 | `TLIBS` | The caller’s link inputs followed by the objects from each enabled static hook | SQLite’s librarian and linker commands |
 | `STATIC_RULES` | One `/f "path"` argument per static hook | Both NMake calls in `:SQLITE_BUILD`, after SQLite’s `Makefile.msc` |
 
-`:BUILD_OPTIONS` clears `EXTRA_SRC`, `OPT_XTRA`, `STATIC_EXTRA`, and `STATIC_RULES`. It preserves the caller’s `TLIBS` and sets `SQLITE_MAKEFILE` to SQLite’s upstream `Makefile.msc`. Disabled hooks leave all settings untouched. The driver tests `if defined STATIC_EXTRA`, so setting it to `0` would still request the dispatcher.
+`:BUILD_OPTIONS` clears `EXTRA_SRC`, `PLAIN_SRC`, `OPT_XTRA`, `STATIC_EXTRA`, and `STATIC_RULES`. It preserves the caller’s `TLIBS` and sets `SQLITE_MAKEFILE` to SQLite’s upstream `Makefile.msc`. Disabled hooks leave all settings untouched. The driver tests `if defined STATIC_EXTRA`, so setting it to `0` would still request the dispatcher.
 
 #### Resulting build pipeline
 
 ```mermaid
 flowchart TD
     A["sqlite_msbuild.bat"] --> B["Discover project hooks"]
-    A -->|"ext/misc modules"| C["Amalgamated sources"]
+    A -->|"ext/misc modules"| C["Amalgamated extensions"]
     B --> C
+    B -->|"Plain C"| P["PLAIN_SRC"]
+    P -->|"Append after dispatcher selection"| E
     B --> D["Static extension hooks"]
     C --> E["EXTRA_SRC"]
     C --> H["Include dispatcher"]
@@ -826,12 +839,12 @@ With `USE_EXTRAS=1` (the default), `:EXTRA_SRC_THIRD` calls each hook with no ar
 
 1. **Name and locate the hook.** Place `sqlite_ext_<name>.bat` beside `sqlite_msbuild.bat`. Discovery matches every file named `sqlite_ext_*`, not just `.bat` files, so keep notes and source files outside that prefix. `:EXTRA_SRC_THIRD` quotes the hook path. SQLite’s `Makefile.msc` still requires a space-free build base.
 2. **Stage the sources.** Use `%PROJDIR%` for project inputs and `%TSRC%` for prepared sources. Choose a basename unique across hooks and SQLite’s target tree. The staging helper rejects `main.c` because SQLite already owns that name in `tsrc`. Reserve `misc_ext_init.c` for the dispatcher. Do not rely on the caller’s current working directory.
-3. **Register the initializer.** For an amalgamated `demo.c` that defines `sqlite3_demo_init`, use `call "%TOOLDIR%\stage_sources.bat" "%~nx0" DEMO "%PROJDIR%\demo.c"`. Check the return code immediately. For static sources, run the [initializer patcher](#initializer-names-and-collisions) from `tsrc` as in the [example below](#add-an-independently-compiled-extension). Check `misc_ext_init.c` for the expected `SQLITE_ENABLE_*` guard and initializer call. The driver handles [dispatcher placement](#how-extensions-enter-the-amalgamation) for both paths.
+3. **Choose the registration path.** For plain C, pass `--plain "path"` and any `--header "path"` pairs to the [staging helper](#source-preparation-tools). For an amalgamated `demo.c` that defines `sqlite3_demo_init`, use `call "%TOOLDIR%\stage_sources.bat" "%~nx0" DEMO "%PROJDIR%\demo.c"`. Check the return code immediately. For static sources, run the [initializer patcher](#initializer-names-and-collisions) from `tsrc` as in the [example below](#add-an-independently-compiled-extension). Check `misc_ext_init.c` for the expected `SQLITE_ENABLE_*` guard and initializer call. The driver handles [dispatcher placement](#how-extensions-enter-the-amalgamation) for registered extensions.
 4. **Extend the build settings.** The staging helper appends the amalgamated paths and their guard definitions. Append any additional definitions to `OPT_XTRA`. For [static extensions](#static-extension-hooks), set `STATIC_EXTRA=1`, append the objects to `TLIBS`, and append the fragment’s `/f` argument to `STATIC_RULES`. Preserve the caller’s inputs and earlier hooks’ contributions. Leave the updated variables in the caller’s environment when the hook returns.
 
 A hook that returns a nonzero exit code stops the build before NMake compiles SQLite. Propagate errors from the initializer patcher and any adapter. The [Vec1 adapter](#tcl-adapter-and-per-connection-dispatch) rejects an unsupported upstream layout.
 
-After building, run a functional query on a fresh connection. The [dispatcher flag](#verify-dispatcher-integration) alone cannot confirm registration.
+After building, test a C API through its intended caller. For SQL features, run a functional query on a fresh connection. The [dispatcher flag](#verify-dispatcher-integration) alone cannot confirm registration.
 
 For an example of adapting this workflow to another extension, see [SQLiteExtensionTemplate](https://github.com/pchemguy/SQLiteExtensionTemplate). [Field Note 11 on adapting loadable extensions for automatic registration](https://github.com/pchemguy/Field-Notes/tree/main/notes/11-sqlite-msvc-build) discusses the underlying SQLite build mechanisms.
 

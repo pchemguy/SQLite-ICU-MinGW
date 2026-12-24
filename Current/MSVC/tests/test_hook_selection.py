@@ -84,3 +84,56 @@ def test_project_only_dispatcher_precedes_selected_sources(tmp_path, selected):
         assert "-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit" in result.stdout
     else:
         assert "sources=[]" in result.stdout and "options=[]" in result.stdout
+
+
+@pytest.mark.parametrize("mode", ["plain", "mixed", "static"])
+def test_plain_sources_do_not_request_a_dispatcher(tmp_path, mode):
+    """Run the helper and driver together, including a nested local header."""
+    jim = BASE / "out/build/jimsh0.exe"
+    tcl = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires Jim or Tcl")
+    target = tmp_path / "tsrc"
+    target.mkdir()
+    (tmp_path / "helper.c").write_text('#include "helper.h"\n')
+    (tmp_path / "helper.h").write_text('#include "api.h"\n')
+    (tmp_path / "api.h").write_text("int helper(void);\n")
+    (tmp_path / "demo.c").write_text("int sqlite3DemoInit(sqlite3 *db){return 0;}\n")
+    if mode == "plain":
+        (target / "misc_ext_init.c").write_text("stale dispatcher\n")
+    (tmp_path / "stage.bat").write_bytes(
+        b"@echo off\r\nsetlocal EnableDelayedExpansion\r\n"
+        b"call :BUILD_OPTIONS || exit /b 1\r\n"
+        b"call :EXTRA_SRC_THIRD || exit /b 1\r\n"
+        b"echo sources=[%EXTRA_SRC%]\r\necho options=[%OPT_XTRA%]\r\nexit /b 0\r\n"
+        + (BASE / "sqlite_msbuild.bat").read_bytes()
+    )
+    (tmp_path / "sqlite_ext_demo.bat").write_text(
+        ('@set "STATIC_EXTRA=1"\n' if mode == "static" else "")
+        + 'call "%TOOLDIR%\\stage_sources.bat" "%~nx0" --plain "helper.c" '
+        + '--header "helper.h" --header "api.h"'
+        + (' DEMO "demo.c"' if mode == "mixed" else "")
+        + '\nexit /b %ERRORLEVEL%\n'
+    )
+    result = subprocess.run(
+        [os.environ["COMSPEC"], "/d", "/c", "stage.bat"], cwd=tmp_path,
+        env=dict(os.environ, SQLITE_EXTRA="0", PLAIN_SRC="stale.c", TSRC=str(target),
+                 TOOLDIR=str(BASE / "tool"), TCLSH_CMD=tcl, NO_COLOR="1"),
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    sources = next(s for s in result.stdout.splitlines() if s.startswith("sources="))
+    flags = next(s for s in result.stdout.splitlines() if s.startswith("options="))
+    expected = {"plain": ["helper.c"], "mixed": ["misc_ext_init.c", "demo.c", "helper.c"],
+                "static": ["misc_ext_init.c", "helper.c"]}[mode]
+    assert sources.split('""')[1::2] == [str(target / name) for name in expected]
+    assert flags.count("-DSQLITE_EXTRA_AUTOEXT=") == (mode != "plain")
+    assert flags.count("-DSQLITE_ENABLE_DEMO") == (mode == "mixed")
+    assert "--plain" not in flags and "--header" not in flags
+    assert "int helper(void);" in (target / "helper.c").read_text()
+    owners = (target / ".extension-owners").read_text()
+    assert all(name in owners for name in ("helper.c", "helper.h", "api.h"))
+    if mode == "plain":
+        assert (target / "misc_ext_init.c").read_text() == "stale dispatcher\n"
+    if mode == "mixed":
+        registry = (target / "misc_ext_init.c").read_text()
+        assert registry.count("rc = sqlite3") == 1 and "sqlite3DemoInit(db)" in registry
