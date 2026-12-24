@@ -138,12 +138,10 @@ def test_file_helpers_match_msvc():
     other = BASE.parent / "MSVC/tool"
     if not other.exists():
         pytest.skip("standalone GCC checkout")
-    for name in ("file_utils", "patch_sqlite_vec1", "patch_sqlite_misc_autoext", "bundle_extra_src"):
+    for name in ("file_utils", "patch_sqlite_vec1", "patch_sqlite_misc_autoext",
+                 "bundle_extra_src", "bundle_staged"):
         script = f"{name}.tcl"
-        assert (BASE / "tool" / script).read_text() == (other / script).read_text()
-    # The MSVC and GCC staging updates can land in either order.
-    if (other / "bundle_staged.tcl").exists():
-        assert (BASE / "tool/bundle_staged.tcl").read_bytes() == (other / "bundle_staged.tcl").read_bytes()
+        assert (BASE / "tool" / script).read_bytes() == (other / script).read_bytes()
 
 
 def test_vec1_symlink_alias(tmp_path):
@@ -189,8 +187,9 @@ with_staged_file demo.c out {
     assert list(tmp_path.glob("*.tmp*")) == [dangling]
 
 
-def test_bundle_shared_headers_and_cycle(tmp_path):
-    """Scan in source order, reject late cycles and install dependencies once."""
+@pytest.mark.parametrize("staged", [False, True])
+def test_bundle_shared_headers_and_cycle(tmp_path, staged):
+    """Reject late cycles and expand shared dependencies for both roots."""
     tcl = shutil.which("tclsh") or shutil.which("jimsh")
     if not tcl:
         pytest.skip("requires tclsh or jimsh")
@@ -206,7 +205,8 @@ def test_bundle_shared_headers_and_cycle(tmp_path):
         (tmp_path / name).write_text(body)
 
     def bundle():
-        return subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", "main.c", "last.c"],
+        tool = "bundle_staged.tcl" if staged else "bundle_extra_src.tcl"
+        return subprocess.run([tcl, BASE / "tool" / tool, "main.c", "last.c"],
                               cwd=tmp_path, text=True, capture_output=True, timeout=15,
                               env=dict(os.environ, BUNDLE_EXTRA_SRC_TRACE="1"))
 
@@ -220,11 +220,17 @@ def test_bundle_shared_headers_and_cycle(tmp_path):
     scans = [line for line in result.stderr.splitlines() if line.startswith("scan ")]
     assert scans == ["scan main.c", "scan first.h", "scan shared.h", "scan second.h",
                      "scan last.c", "scan loop.h"]
-    assert result.stdout.splitlines()[:-1] == [
-        "patched shared.h", "patched first.h", "patched second.h", "patched main.c",
-        "patched loop.h", "patched last.c",
-    ]
+    patched = result.stdout.splitlines()[:-1]
+    if staged:
+        assert patched == ["patched main.c", "patched last.c"]
+        assert (tmp_path / "shared.h").read_text() == files["shared.h"]
+    else:
+        assert patched == [
+            "patched shared.h", "patched first.h", "patched second.h", "patched main.c",
+            "patched loop.h", "patched last.c",
+        ]
     assert (tmp_path / "main.c").read_text().count("#define SHARED 1") == 2
+    assert (tmp_path / "last.c").read_text().count("#define SHARED 1") == 1
 
 
 def test_dispatcher_accepts_filenames_and_packed_source_lists(tmp_path):
@@ -649,12 +655,40 @@ def test_workspace_cleanup_preserves_exit_status(tmp_path, command, status):
     assert (root / "cache/sqlite.zip").read_bytes() == b"cached"
 
 
-@pytest.mark.parametrize("link", ["file", "hard-child", "subtree", "staging", "failed-install"])
-def test_fp16_never_writes_through_staged_links(tmp_path, link):
-    """Stage the real hook into a dirty tree and keep every outside file intact."""
+@pytest.fixture
+def fp16_stage(tmp_path):
+    """Run the PBLOB callback independently of the driver's normal preflight."""
     with ZipFile(tmp_path / "fp16_master.zip", "w") as archive:
         for name in ("fp16.h", "fp16/fp16.h", "fp16/macros.h", "fp16/bitcasts.h"):
             archive.writestr("FP16-master/include/" + name, "new")
+
+    def stage(mode="install"):
+        return shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+cache=$2
+work=$2/work
+mkdir -p "$work"
+tsrc=$2/tsrc
+load_build_helpers
+hook_owner=sqlite_ext_pblob.sh
+SQLITE_ENABLE_PBLOB=1
+source "$base/sqlite_ext_pblob.sh"
+validate_extension_names
+mode=$3
+if [[ $mode == claim ]]; then claim_extension_names; exit; fi
+mv() {
+    if [[ $3 == */include/"$mode" ]]; then return 1; fi
+    command mv "$@"
+}
+stage_fp16_headers
+''', BASE, tmp_path, mode)
+
+    return stage
+
+
+@pytest.mark.parametrize("link", ["file", "hard-child", "subtree", "staging"])
+def test_fp16_never_writes_through_staged_links(tmp_path, link, fp16_stage):
     outside = tmp_path / "outside"
     outside.mkdir()
     original = outside / "macros.h"
@@ -664,6 +698,7 @@ def test_fp16_never_writes_through_staged_links(tmp_path, link):
         tsrc.symlink_to(outside, target_is_directory=True)
     else:
         tsrc.mkdir()
+        assert fp16_stage("claim").returncode == 0
     if link == "subtree":
         (tsrc / "fp16").symlink_to(outside, target_is_directory=True)
     elif link != "staging":
@@ -671,32 +706,64 @@ def test_fp16_never_writes_through_staged_links(tmp_path, link):
         os.link(original, tsrc / "fp16/macros.h")
         if link == "file":
             (tsrc / "fp16.h").symlink_to(original)
-    result = shell(r'''
-source "$1/sqlite_build.sh" --help
-base=$1
-cache=$2
-work=$2/work
-tsrc=$2/tsrc
-load_build_helpers
-source "$base/sqlite_ext_pblob.sh"
-mv() {
-    if [[ $3 == */include/fp16 && $mode == failed-install ]]; then return 1; fi
-    command mv "$@"
-}
-mode=$3
-stage_fp16_headers
-''', BASE, tmp_path, link)
+        else:
+            os.link(original, tsrc / "fp16.h")
+    result = fp16_stage()
     assert list(outside.iterdir()) == [original]
     assert original.read_bytes() == b"original"
     if link == "hard-child":
         assert result.returncode == 0, result.stderr
         assert (tsrc / "fp16/macros.h").read_bytes() == b"new"
         assert (tsrc / "fp16.h").read_bytes() == b"new"
-    elif link == "failed-install":
-        assert result.returncode and "Cannot install" in result.stderr
-        assert original.samefile(tsrc / "fp16/macros.h")
     else:
         assert result.returncode and "Invalid FP16 staging" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["fp16", "fp16.h"])
+def test_fp16_requires_both_reservations(tmp_path, name, fp16_stage):
+    tree = tmp_path / "tsrc"
+    tree.mkdir()
+    path = tree / name
+    if name == "fp16":
+        path.mkdir()
+        path = path / "macros.h"
+    path.write_bytes(b"core")
+    result = fp16_stage("claim")
+    assert result.returncode and "already owned by SQLite" in result.stderr
+    assert list(tree.iterdir()) == [tree / name]
+    for record in (None, b"foreign"):
+        if record:
+            (tree / ".extension-sources").write_bytes(record)
+        result = fp16_stage()
+        assert result.returncode and "ownership" in result.stderr
+        assert path.read_bytes() == b"core"
+        assert not (tree / ("fp16" if name == "fp16.h" else "fp16.h")).exists()
+
+
+@pytest.mark.parametrize("failure", ["fp16", "fp16.h"])
+@pytest.mark.parametrize("refresh", [False, True])
+def test_fp16_install_rollback_and_retry(tmp_path, failure, refresh, fp16_stage):
+    tree = tmp_path / "tsrc"
+    tree.mkdir()
+    assert fp16_stage("claim").returncode == 0
+    record = (tree / ".extension-sources").read_bytes()
+    assert b"sqlite_ext_pblob.sh" in record and b"fp16_master.zip" in record
+    header, child = tree / "fp16.h", tree / "fp16/macros.h"
+    if refresh:
+        assert fp16_stage().returncode == 0
+        header.write_bytes(b"old")
+        child.write_bytes(b"older")
+    result = fp16_stage(failure)
+    assert result.returncode and "Cannot install" in result.stderr
+    if refresh:
+        assert (header.read_bytes(), child.read_bytes()) == (b"old", b"older")
+    else:
+        assert not header.exists() and not child.parent.exists()
+    assert not list(tree.glob(".fp16.*"))
+    assert fp16_stage("claim").returncode == 0
+    assert fp16_stage().returncode == 0
+    assert (header.read_bytes(), child.read_bytes()) == (b"new", b"new")
+    assert (tree / ".extension-sources").read_bytes() == record
 
 
 @pytest.mark.parametrize("item", ["vec1.c", "demo.c", "misc_ext_init.c", "tsrc", "hard", "warm"])
@@ -769,7 +836,8 @@ prepare_target_sources
 
 
 @pytest.mark.parametrize("shape", ["diamond", "inactive-first", "two-roots"])
-def test_bundle_once_compiles_across_include_sites(tmp_path, shape):
+@pytest.mark.parametrize("tool", ["bundle_extra_src.tcl", "bundle_staged.tcl"])
+def test_bundle_once_compiles_across_include_sites(tmp_path, shape, tool):
     """Only the preprocessor knows which occurrence will actually be active."""
     tcl = shutil.which("tclsh") or shutil.which("jimsh")
     if not tcl or not shutil.which("gcc"):
@@ -790,7 +858,7 @@ def test_bundle_once_compiles_across_include_sites(tmp_path, shape):
     else:
         roots[0].write_text(left + right)
     for root in roots:
-        subprocess.run([tcl, BASE / "tool/bundle_extra_src.tcl", root.name],
+        subprocess.run([tcl, BASE / "tool" / tool, root.name],
                        check=True, cwd=tmp_path, timeout=15)
     merged = b"\n".join(p.read_bytes() for p in roots)
     assert b"#pragma once" not in merged and b"#include" not in merged
@@ -868,3 +936,27 @@ def test_plain_header_and_pblob_reserve_the_same_namespace(tmp_path, name, order
                             env=env, capture_output=True, text=True)
     assert result.returncode and f"Duplicate staged basename: {name}" in result.stderr, result
     assert not (root / "cache").exists()
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_driver_only_rewrites_selected_roots(tmp_path, declared):
+    tcl = shutil.which("tclsh") or shutil.which("jimsh")
+    if not tcl:
+        pytest.skip("requires Tcl or Jim")
+    (tmp_path / "root.c").write_bytes(b'#include "extra.h"\n')
+    (tmp_path / "extra.h").write_bytes(b'#include "os.h"\r\n')
+    (tmp_path / "os.h").write_bytes(b'#include "os_setup.h"\n')
+    (tmp_path / "os_setup.h").write_bytes(b'#define HAVE_OS 1\n')
+    before = {p: p.read_bytes() for p in tmp_path.glob("*.h")}
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+tsrc=$2
+tcl=$3
+plain_names=(root.c)
+if [[ $4 == True ]]; then header_names=(extra.h); fi
+bundle_extension_headers
+''', BASE, tmp_path, tcl, str(declared))
+    assert result.returncode == 0, result.stderr
+    assert b"#define HAVE_OS 1" in (tmp_path / "root.c").read_bytes()
+    assert {p: p.read_bytes() for p in tmp_path.glob("*.h")} == before

@@ -501,17 +501,27 @@ prepare_target_tree() {
     make_sqlite .target_source
 }
 
+# Include each hook's original inputs so equal basenames cannot transfer ownership.
+write_extension_claim() {
+    printf '%s\0' guarded "${guard_sources[@]}" guards "${macros[@]}" \
+        plain "${plain_names[@]}" headers "${header_names[@]}" dependencies "${dependency_names[@]}" \
+        inputs "${input_records[@]}"
+}
+
+# A deferred installer must still hold the original reservation at install time.
+require_extension_claim() {
+    local record=$tsrc/.extension-sources
+    [[ -f $record && ! -L $record ]] && write_extension_claim | cmp -s -- "$record" - ||
+        die "Staged extension ownership changed: $record"
+}
+
 # SQLite recreates tsrc on each .target_source rebuild. Claim the selected
 # basenames once per tree, before any callback can replace a core file. Keep
 # this record across failed attempts, independently of the readiness stamp.
 claim_extension_names() {
     local record=$tsrc/.extension-sources requested=$work/extension-sources name
-    printf '%s\0' guarded "${guard_sources[@]}" guards "${macros[@]}" \
-        plain "${plain_names[@]}" headers "${header_names[@]}" dependencies "${dependency_names[@]}" \
-        inputs "${input_records[@]}" > "$requested"
     if [[ -e $record || -L $record ]]; then
-        [[ -f $record && ! -L $record ]] && cmp -s -- "$record" "$requested" ||
-            die "Staged extension ownership changed: $record"
+        require_extension_claim
         return
     fi
     for name in "${guard_sources[@]}" "${plain_names[@]}" "${header_names[@]}" \
@@ -519,6 +529,7 @@ claim_extension_names() {
         [[ ! -e $tsrc/$name && ! -L $tsrc/$name ]] ||
             die "Extension basename already owned by SQLite: $name"
     done
+    write_extension_claim > "$requested"
     mv -T -- "$requested" "$record"
 }
 
@@ -623,12 +634,10 @@ verify_dispatcher_entries() {
 bundle_extension_headers() {
     local -a roots=("${names[@]}" "${plain_names[@]}")
     if (( ${#roots[@]} == 0 )); then return 0; fi
-    local tool=bundle_extra_src.tcl
     if (( ${#header_names[@]} )); then
-        tool=bundle_staged.tcl
         roots+=(--headers "${header_names[@]}")
     fi
-    (cd "$tsrc" && BUNDLE_EXTRA_SRC_TRACE=${BUNDLE_EXTRA_SRC_TRACE:-0} "$tcl" "$base/tool/$tool" "${roots[@]}")
+    (cd "$tsrc" && BUNDLE_EXTRA_SRC_TRACE=${BUNDLE_EXTRA_SRC_TRACE:-0} "$tcl" "$base/tool/bundle_staged.tcl" "${roots[@]}")
 }
 
 # Mark the fully prepared target sources as available for the next build.

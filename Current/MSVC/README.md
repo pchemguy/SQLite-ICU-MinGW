@@ -44,7 +44,7 @@ The four [preset launchers](#presets) call the same build driver. See [Project e
 |---|---|
 | Core | [`sqlite_msbuild.bat`](sqlite_msbuild.bat) coordinates the build. It locates the [tool directory](#directory-layout) and calls [`msbuild.bat`](msbuild.bat) to activate or verify MSVC. |
 | Downloads and extraction | [`download_file.bat`](download_file.bat) fetches sources and dependencies. [`extract_archive.bat`](extract_archive.bat) uses Windows tar. [`extract_archive_7z.bat`](extract_archive_7z.bat) is the [optional 7-Zip alternative](#switching-to-7-zip). |
-| [Source preparation](#source-preparation-tools) | [`tool\stage_sources.bat`](tool/stage_sources.bat) runs [`tool\copy_here.tcl`](tool/copy_here.tcl), [`tool\patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl), and [`tool\bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) for amalgamated extensions. The Tcl scripts share [`tool\file_utils.tcl`](tool/file_utils.tcl). |
+| [Source preparation](#source-preparation-tools) | [`tool\stage_sources.bat`](tool/stage_sources.bat) runs [`tool\copy_here.tcl`](tool/copy_here.tcl), [`tool\patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl), and [`tool\bundle_staged.tcl`](tool/bundle_staged.tcl) for amalgamated extensions. The Tcl scripts share [`tool\file_utils.tcl`](tool/file_utils.tcl). |
 | [DLL exports](#exports-and-import-library) | [`tool\generate_exports.tcl`](tool/generate_exports.tcl) converts `dumpbin` output into the export list for `sqlite3.def`. |
 
 ### Presets
@@ -570,7 +570,11 @@ On later runs, the harness requires `.icu-staged` and revalidates the files alre
 
 ### FP16 headers for PBLOB
 
-The [PBLOB hook](sqlite_ext_pblob.bat) uses `out\cache\fp16_master.zip`. Its extraction flag is `out\sqlite\compat\FP16-master\`. The same [interruption-marker rule](#extract_archivebat-walkthrough) applies. Even when extraction is skipped, the hook installs `fp16.h` and the `fp16` subtree from `FP16-master\include\` under `out\build\tsrc\`. It invokes [`copy_here.tcl`](tool/copy_here.tcl) in directory-copy mode. Each entry is staged separately, so replacing a hard-linked header leaves its other names intact. Bootstrap Jim checks existing trees for reparse points before replacement. Disabling the hook skips both the ZIP and the header copy.
+The [PBLOB hook](sqlite_ext_pblob.bat) uses `out\cache\fp16_master.zip`. Its extraction flag is `out\sqlite\compat\FP16-master\`. The same [interruption-marker rule](#extract_archivebat-walkthrough) applies. Even when extraction is skipped, the hook installs `fp16.h` and the `fp16` subtree from `FP16-master\include\` under `out\build\tsrc\`. Disabling the hook skips both the ZIP and the header copy.
+
+The hook calls [`copy_here.tcl`](tool/copy_here.tcl) with `--header-tree-to "%TSRC%" --owner "%~nx0"` followed by both input paths. The copier reserves both basenames in `.extension-owners` before replacing either entry. A custom `--header` declaration for either name fails in either hook order, including case variants on Windows. A retry must match the hook and both original paths.
+
+Bootstrap Jim checks existing trees for reparse points. The copier stages both inputs, swaps the directory and installs the public header by rename. Existing hard links keep their original contents. If the header install fails, the copier rolls back the directory as well. If an older harness left unclaimed FP16 files, move `out\build` aside and rebuild to regenerate `tsrc`.
 
 ### Makefile settings
 
@@ -682,8 +686,8 @@ SQLite’s `jimsh0.exe` runs the following tools.
 | [`copy_here.tcl`](tool/copy_here.tcl) | Pass `--files-to "%TSRC%" --owner "caller"` followed by one or more literal file paths. Relative paths resolve from the caller’s working directory. | Copies each source in binary mode to an existing directory and checks the staged byte count before installation. |
 | [`patch_sqlite_vec1.tcl`](tool/patch_sqlite_vec1.tcl) | Pass the upstream source path and the output path. The hook adds `--owner "%~nx0"`. Absolute paths work from any directory. | Stages a fresh `tsrc\vec1.c` for [static dispatch](#tcl-adapter-and-per-connection-dispatch). |
 | [`patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl) | Run from `tsrc` with `--expect-guards GUARD FILE ...` or just the staged C filenames. | Adapts or recognizes initializers and writes `misc_ext_init.c` in the current directory, preserving earlier registrations. |
-| [`bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) | Run from `tsrc` with bare C or header filenames. | Resolves local includes from `tsrc` and rewrites staged files in place, dependencies first. |
-| [`bundle_staged.tcl`](tool/bundle_staged.tcl) | Run from `tsrc` with C roots, `--headers` and the declared include basenames. | Runs the ordinary bundler and checks the resulting include graph before the helper publishes the group. |
+| [`bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) | Run standalone from `tsrc` with bare C or header filenames. | Rewrites changed targets and dependencies in place, dependencies first. |
+| [`bundle_staged.tcl`](tool/bundle_staged.tcl) | Run from `tsrc` with C roots. For declared includes, append `--headers` and their basenames. | Checks reachability before writing and expands local includes into the selected C roots only. |
 
 Keep `stage_sources.bat`, the five Tcl scripts and [`file_utils.tcl`](tool/file_utils.tcl) together in `TOOLDIR`. Each Tcl script converts backslashes in `[info script]` before calling Jim’s `file dirname`, so it can find the helper from any working directory.
 
@@ -693,7 +697,7 @@ The patcher rejects an empty input list, missing files, symbolic links in the fi
 
 Before importing earlier registrations, the patcher rejects a linked or nonregular `misc_ext_init.c`. It checks the entire generated dispatcher against its declarations, including the guarded calls and `SQLITE_AUTOEXT_LIST`. It also accepts a file consisting solely of complete untagged guarded declarations. An untagged declaration has no known owner and cannot establish a safe retry. If validation fails, regenerate the dispatcher from the selected sources.
 
-The bundler resolves quoted and angle-bracket includes from `tsrc` at every depth. It checks the whole graph for cycles before changing files. Both graph walks use Tcl arrays to keep deep include chains off Jim’s call stack. Each changed header is rewritten once before its parents, and its contents are inserted at each include site. Bare `sqlite3.h` and `sqlite3ext.h` become comments. Ordinary nonlocal includes remain for the compiler.
+The bundler resolves quoted and angle-bracket includes from `tsrc` at every depth. It checks the whole graph for cycles before changing files. Both graph walks use Tcl arrays to keep deep include chains off Jim’s call stack. The harness expands dependencies in memory and rewrites only the selected C roots. Declared headers, SQLite headers and other hooks’ files keep their original bytes. Calling `bundle_extra_src.tcl` directly with bare filenames retains its standalone behavior of rewriting changed dependencies before their parents. Bare `sqlite3.h` and `sqlite3ext.h` become comments. Ordinary nonlocal includes remain for the compiler.
 
 An embedded header with `#pragma once` gets a guard derived from its normalized path relative to `tsrc`. The definition appears at the pragma site. If the first include is inside `#if 0`, the next active include still supplies the definition. Independent source groups use the same guard for the same header. The header itself retains its pragma, and conventional include guards remain intact.
 
@@ -738,9 +742,9 @@ MSVC’s bootstrap Jim expands pathnames with `_fullpath`. To detect directory j
 2. `with_staged_file` reserves a numbered sibling such as `vec1.c.0.tmp` with exclusive creation. It skips occupied names and needs no `pid` command. After the writer finishes, the helper flushes and closes the channel. For a binary copy, it compares the closed file’s size with the source size recorded before copying. A write error or size mismatch stops installation and leaves the previous file in place.
 3. A fresh file needs one rename. For an existing file, Windows Jim removes the target of a forced rename before attempting the move. The helper therefore reserves a backup such as `vec1.c.0.tmp.orig`, moves the original there, and installs the staged file without forcing the rename. Success removes the backup. Failure restores it. If restoration also fails, the error names the retained backup. Recover that file before retrying.
 
-Recovery applies to each file individually. If a later installation fails, earlier replacements remain in place. An interrupted process or concurrent writers can still require manual recovery.
+Ordinary source files are installed independently. A later failure leaves earlier replacements in place. The [FP16 header and directory](#fp16-headers-for-pblob) share a rollback step. An interrupted process or concurrent writers can still require manual recovery.
 
-Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. Without `--files-to`, `copy_here.tcl` accepts paths and glob patterns, stages each file or directory in the current directory and uses the same rollback procedure. MSVC’s bootstrap Jim uses CMD directory listings for wildcard expansion, directory copies and recursive cleanup to avoid truncating a search handle on x64. The standalone copier checks the old destination tree for reparse points before installing its replacement. If cleanup fails after installation, the diagnostic identifies the live destination and the backup location. A retry skips occupied staging directories and preserves any remaining backup files.
+Outside the build, [`replace.tcl`](tool/replace.tcl) uses the same writer. Without a destination option, `copy_here.tcl` accepts paths and glob patterns, stages each file or directory in the current directory and uses the same rollback procedure. MSVC’s bootstrap Jim uses CMD directory listings for wildcard expansion, directory copies and recursive cleanup to avoid truncating a search handle on x64. The standalone copier checks the old destination tree for reparse points before installing its replacement. If cleanup fails after installation, the diagnostic identifies the live destination and the backup location. A retry skips occupied staging directories and preserves any remaining backup files.
 
 [`generate_exports.tcl`](tool/generate_exports.tcl) reads and writes streams and has no file replacement step.
 

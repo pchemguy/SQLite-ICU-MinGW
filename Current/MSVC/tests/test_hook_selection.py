@@ -45,7 +45,7 @@ def test_infoschema_environment_flag(tmp_path, setting):
     (tmp_path / "download_file.bat").write_text("@exit /b 0\n")
     (tmp_path / "tool").mkdir()
     shutil.copyfile(BASE / "tool/stage_sources.bat", tmp_path / "tool/stage_sources.bat")
-    for tool in ("copy_here", "patch_sqlite_misc_autoext", "bundle_extra_src"):
+    for tool in ("copy_here", "patch_sqlite_misc_autoext", "bundle_staged"):
         (tmp_path / "tool" / f"{tool}.tcl").touch()
     (tmp_path / "run.bat").write_text(
         f"@echo off\ncall {hook} || exit /b 1\necho flags=%OPT_XTRA%\n"

@@ -517,3 +517,139 @@ def test_declared_include_cannot_depend_on_an_earlier_group(tmp_path, run):
     (tmp_path / "second.c").write_text('int other(void){return 1;}\n')
     (tmp_path / "late.h").write_text("#define VALUE 1\n")
     run("bundle_staged.tcl", "second.c", "--headers", "late.h", error="late.h: declared header")
+
+
+@pytest.mark.parametrize("mode", ["implicit", "declared", "unreachable", "cycle"])
+def test_staged_bundle_writes_only_c_roots(tmp_path, run, mode):
+    """Sharing a dependency with SQLite or a different hook grants no write access."""
+    root = tmp_path / "probe.c"
+    root.write_bytes(b'#include "os.h"\n#include "from_hook.h"\n')
+    files = {
+        "os.h": b'#include <os_setup.h>\r\n#include "sqlite3.h"\r\n',
+        "os_setup.h": b'#include "from_hook.h"\n' if mode == "cycle" else b'#define OS_SETUP 1\r\n',
+        "from_hook.h": b'#pragma once\n#include "leaf.h"\n',
+        "leaf.h": b'#include "os.h"\n' if mode == "cycle" else b'#include <sqlite3ext.h>\nint leaf;\n',
+        "unused.h": b'#include "leaf.h"\n',
+        ".extension-owners": b'from_hook.h {other other/from_hook.h}',
+    }
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    before = {name: (tmp_path / name).stat().st_ino for name in files}
+    args = [] if mode == "implicit" else ["--headers", "from_hook.h"]
+    if mode == "unreachable":
+        args.append("unused.h")
+    error = {"unreachable": "unused.h: declared header", "cycle": "include cycle"}.get(mode)
+    original = root.read_bytes()
+    run("bundle_staged.tcl", root.name, *args, error=error)
+    for name, data in files.items():
+        assert (tmp_path / name).read_bytes() == data
+        assert (tmp_path / name).stat().st_ino == before[name]
+    if error:
+        assert root.read_bytes() == original
+    else:
+        data = root.read_bytes()
+        assert b"#define OS_SETUP 1" in data and b"int leaf;" in data
+        assert data.count(b"#ifndef SQLITE_BUNDLE_ONCE_") == 1
+        assert data.count(b"sqlite public header already supplied") == 2
+        assert b"#include" not in data and b"#pragma once" not in data
+
+
+def test_standalone_bundler_still_patches_dependencies(tmp_path, run):
+    (tmp_path / "probe.c").write_text('#include "parent.h"\n')
+    (tmp_path / "parent.h").write_text('#include "child.h"\n')
+    (tmp_path / "child.h").write_text('int value;\n')
+    run("bundle_extra_src.tcl", "probe.c")
+    assert "int value;" in (tmp_path / "parent.h").read_text()
+
+
+@pytest.fixture
+def header_pair(tmp_path):
+    src = tmp_path / "FP16-master/include"
+    dst = tmp_path / "tsrc"
+    dst.mkdir()
+    (src / "fp16").mkdir(parents=True)
+    (src / "fp16.h").write_bytes(b"public")
+    (src / "fp16/macros.h").write_bytes(b"private")
+    args = ("--header-tree-to", dst, "--owner", "pblob", src / "fp16.h", src / "fp16")
+    return src, dst, args
+
+
+@pytest.mark.parametrize("name", ["fp16.h", "fp16", "FP16.H", "FP16"])
+@pytest.mark.parametrize("first", ["hook", "pblob"])
+def test_header_tree_collision_in_either_order(tmp_path, run, header_pair, name, first):
+    _, dst, pair = header_pair
+    wrapper = tmp_path / "windows.tcl"
+    wrapper.write_text("""
+set script [lindex $argv 0]
+set argv [lrange $argv 1 end]
+set ::tcl_platform(platform) windows
+source $script
+""")
+    other = tmp_path / name
+    other.write_bytes(b"original")
+    hook = ("--files-to", dst, "--owner", "other", other)
+    one, two = (hook, pair) if first == "hook" else (pair, hook)
+    run(wrapper, TOOL / "copy_here.tcl", *one)
+    before = {p: p.read_bytes() for p in dst.rglob("*") if p.is_file()}
+    run(wrapper, TOOL / "copy_here.tcl", *two, error="conflicting staged source owner")
+    assert {p: p.read_bytes() for p in dst.rglob("*") if p.is_file()} == before
+    if first == "hook":
+        assert list(dst.glob("*/macros.h")) == []
+        assert other.read_bytes() == (dst / name).read_bytes()
+
+
+@pytest.mark.parametrize("name", ["fp16.h", "fp16"])
+def test_pair_rejects_sqlite_destination(tmp_path, run, header_pair, name):
+    _, dst, pair = header_pair
+    core = dst / name
+    if name == "fp16":
+        core.mkdir()
+        core = core / "old.h"
+    core.write_bytes(b"core")
+    run("copy_here.tcl", *pair, error="owned by SQLite")
+    assert list(dst.iterdir()) == [dst / name]
+    assert core.read_bytes() == b"core"
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("failure", ["fp16", "fp16.h"])
+def test_pair_install_rollback_and_retry(tmp_path, run, header_pair, refresh, failure):
+    src, dst, pair = header_pair
+    wrapper = tmp_path / "fail-install.tcl"
+    wrapper.write_text(r"""
+set tool [lindex $argv 0]
+set failure [lindex $argv 1]
+set argv [lrange $argv 2 end]
+rename file native_file
+proc file {op args} {
+    set target [lindex $args end]
+    if {$op eq "rename" && [native_file tail $target] eq $::failure &&
+            [native_file tail [native_file dirname $target]] eq "tsrc"} {
+        set ::failure ""
+        error "injected install failure"
+    }
+    return [uplevel 1 [list native_file $op {*}$args]]
+}
+source $tool
+""")
+    header, child = dst / "fp16.h", dst / "fp16/macros.h"
+    outside = tmp_path / "original"
+    outside.write_bytes(b"old")
+    if refresh:
+        run("copy_here.tcl", *pair)
+        for path in (header, child):
+            path.unlink()
+            os.link(outside, path)
+    run(wrapper, TOOL / "copy_here.tcl", failure, *pair, error="injected install failure")
+    record = (dst / ".extension-owners").read_bytes()
+    assert b"fp16.h" in record and b"fp16" in record.split()
+    if refresh:
+        assert outside.samefile(header) and outside.samefile(child)
+    else:
+        assert not header.exists() and not child.parent.exists()
+    (src / "fp16.h").write_bytes(b"refreshed")
+    run("copy_here.tcl", *pair)
+    assert header.read_bytes() == b"refreshed" and child.read_bytes() == b"private"
+    assert (dst / ".extension-owners").read_bytes() == record
+    assert outside.read_bytes() == b"old"
+    assert not list(dst.glob("*.tmp*"))

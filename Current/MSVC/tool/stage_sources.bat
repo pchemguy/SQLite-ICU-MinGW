@@ -107,11 +107,8 @@ if not "%EXIT_STATUS%"=="0" goto :FAILED
 :BUNDLE
 
 set "STAGE=Bundle MISC_EXT"
-set "SCRIPT=bundle_extra_src.tcl"
-if defined HEADERS (
-    set "SCRIPT=bundle_staged.tcl"
-    set MISC_EXT=%MISC_EXT% --headers %HEADERS%
-)
+set "SCRIPT=bundle_staged.tcl"
+if defined HEADERS set MISC_EXT=%MISC_EXT% --headers %HEADERS%
 echo:
 echo %INFO% ========== %STAGE% ===========
 "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" %MISC_EXT%
