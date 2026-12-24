@@ -141,6 +141,9 @@ def test_file_helpers_match_msvc():
     for name in ("file_utils", "patch_sqlite_vec1", "patch_sqlite_misc_autoext", "bundle_extra_src"):
         script = f"{name}.tcl"
         assert (BASE / "tool" / script).read_text() == (other / script).read_text()
+    # The MSVC and GCC staging updates can land in either order.
+    if (other / "bundle_staged.tcl").exists():
+        assert (BASE / "tool/bundle_staged.tcl").read_bytes() == (other / "bundle_staged.tcl").read_bytes()
 
 
 def test_vec1_symlink_alias(tmp_path):
@@ -303,6 +306,7 @@ fi
     ([], {"SQLITE_ENABLE_PBLOB": "yes"}, "SQLITE_ENABLE_PBLOB must be 0 or 1"),
     ([], {"SQLITE_ENABLE_VEC1": "yes"}, "SQLITE_ENABLE_VEC1 must be 0 or 1"),
     ([], {"VEC1_AVX2": "auto"}, "VEC1_AVX2 must be 0 or 1"),
+    ([], {"SQLITE_ENABLE_ENVIRON": "yes"}, "SQLITE_ENABLE_ENVIRON must be 0 or 1"),
     ([], {"SQLITE_ENABLE_INFOSCHEMA": "invalid"}, "SQLITE_ENABLE_INFOSCHEMA must be 0 or 1"),
     ([], {"USE_ICU": "0", "SQLITE_ENABLE_ICUEX": "1"}, "ICUex requires"),
     ([], {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "1"}, "RegexpMatches requires"),
@@ -319,6 +323,18 @@ def test_invalid_configuration_precedes_download(tmp_path, arguments, settings, 
 
 @pytest.mark.parametrize(("hook", "reason"), [
     ('add_source "$base/misc_ext_init.c" DEMO', "reserved"),
+    ('add_plain_source "$base/misc_ext_init.c"', "reserved"),
+    ('add_plain_source "$base/a.c"\nadd_header "$base/.extensions-ready"', "reserved"),
+    ('add_plain_source "$base/a.c"\nadd_header "$base/.extension-sources"', "reserved"),
+    ('add_plain_source "$base/a.h"', "C source"),
+    ('add_header "$base/a.h"', "C source"),
+    ('add_source "$base/a.h" A', "C source"),
+    ('add_plain_source "$base/a.c"\nadd_header "$base/b.c"', "header"),
+    ('add_plain_source "$base/a.c"\nadd_source other/a.c A', "Duplicate staged basename"),
+    ('add_plain_source "$base/a.c"\nseparate_names+=(a.c)', "Duplicate staged basename"),
+    ('add_plain_source "$base/a.c"\nadd_plain_source "$base/a.c"', "Duplicate staged basename"),
+    ('add_plain_source "$base/a.c"\nadd_header a.h\nadd_header other/a.h', "Duplicate staged basename"),
+    ('prepare_steps+=(stage_demo)', "C source"),
     ('separate_names+=(misc_ext_init.c)', "reserved"),
     ('separate_names+=(./misc_ext_init.c)', "reserved"),
     ('add_source "$base/a.c" A\nseparate_names+=(a.c)', "Duplicate staged basename"),
@@ -414,6 +430,70 @@ copy_extension_sources
 ''', BASE / "sqlite_build.sh", staged)
     assert result.returncode and "separate regular staged copy" in result.stderr
     assert source.read_bytes() == b"keep" and source.samefile(staged / "static.c")
+
+
+@pytest.mark.parametrize("registered,static", [(False, False), (True, False), (False, True), (True, True)])
+def test_plain_staging_lifecycle(tmp_path, registered, static):
+    """A missing header must trigger restaging even with a valid stamp and no dispatcher."""
+    if not (shutil.which("tclsh") or shutil.which("jimsh")):
+        pytest.skip("requires Tcl or Jim")
+    tree = tmp_path / "tsrc"
+    tree.mkdir()
+    (tree / "sqlite3.h").write_text("core")
+    (tmp_path / ".target_source").touch()
+    (tmp_path / "helper file.c").write_text('#include "outer.h"\nint plain_add(int x){return x+OFFSET;}\n')
+    (tmp_path / "outer.h").write_text('#include <offset.inc>\n')
+    (tmp_path / "offset.inc").write_text("#define OFFSET 12\n")
+    for stem in ("Demo", "Other"):
+        (tmp_path / f"{stem}.c").write_text(f"int sqlite3{stem}Init(sqlite3 *db){{return 0;}}\n")
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+source "$base/tool/sources.sh"
+build=$2
+work=$2
+tsrc=$build/tsrc
+extension_stamp=$tsrc/.extensions-ready
+make_sqlite() { [[ $1 == .target_source ]]; }
+select_tcl_interpreter() { tcl=$(command -v tclsh || command -v jimsh); }
+stage_other() { cp "$build/Other.c" "$tsrc/"; }
+if [[ $4 == True ]]; then
+    macros+=(OTHER)
+    separate_names+=(Other.c)
+    prepare_steps+=(stage_other)
+fi
+add_plain_source "$build/helper file.c"
+add_header "$build/outer.h"
+add_header "$build/offset.inc"
+if [[ $3 == True ]]; then add_source "$build/Demo.c" DEMO; fi
+validate_extension_names
+finalize_extension_list
+printf 'input=%s\n' "${extra_src[@]}"
+printf 'option=%s\n' "${options[@]}"
+prepare_target_sources
+[[ -f $extension_stamp ]]
+if extensions_need_staging; then die "unexpected restaging"; fi
+rm "$tsrc/offset.inc"
+extensions_need_staging
+prepare_target_sources
+[[ -s $tsrc/offset.inc ]]
+''', BASE, tmp_path, str(registered), str(static))
+    assert result.returncode == 0, result
+    expected = (["misc_ext_init.c"] if registered or static else []) + (["Demo.c"] if registered else [])
+    lines = result.stdout.splitlines()
+    assert [line for line in lines if line.startswith("input=")] == [
+        "input=tsrc/" + name for name in [*expected, "helper file.c"]
+    ]
+    assert result.stdout.count("-DSQLITE_EXTRA_AUTOEXT=") == int(registered or static)
+    assert "-DSQLITE_ENABLE_PLAIN" not in result.stdout
+    registry = tree / "misc_ext_init.c"
+    assert registry.exists() == (registered or static)
+    if registry.exists():
+        dispatch = registry.read_text()
+        assert dispatch.count("rc = sqlite3") == int(registered) + int(static)
+        assert "helper" not in dispatch.lower()
+    assert "#define OFFSET 12" in (tree / "helper file.c").read_text()
+    assert "offset.inc" in (tree / ".extension-sources").read_text()
 
 
 @pytest.mark.parametrize(("guards", "error"), [
@@ -717,3 +797,74 @@ def test_bundle_once_compiles_across_include_sites(tmp_path, shape):
     assert (tmp_path / "shared.h").read_bytes() == header
     subprocess.run(["gcc", "-x", "c", "-Werror=implicit-function-declaration",
                     "-fsyntax-only", "-"], input=merged, cwd=tmp_path, check=True, timeout=15)
+
+
+@pytest.mark.parametrize("item", ["source", "header", "after-callback", "callback-failure"])
+def test_plain_hook_cannot_reuse_or_bundle_linked_inputs(tmp_path, item):
+    """Enforce private copies after callbacks and when reusing plain-only builds."""
+    tree = tmp_path / "tsrc"
+    tree.mkdir()
+    origin = tmp_path / "source.c"
+    origin.write_text('#include "local.h"\n')
+    header = tmp_path / "local.h"
+    header.write_text('#include "sqlite3.h"\n')
+    result = shell(r'''
+source "$1/sqlite_build.sh" --help
+base=$1
+source "$base/tool/sources.sh"
+build=$2
+work=$2
+tsrc=$build/tsrc
+extension_stamp=$tsrc/.extensions-ready
+prepare_target_tree() { :; }
+select_tcl_interpreter() { die_if_bundled() { die 'unexpected bundle'; }; tcl=die_if_bundled; }
+add_plain_source "$build/source.c"
+add_header "$build/local.h"
+validate_extension_names
+finalize_extension_list
+claim_extension_names
+case $3 in
+    source|header)
+        cp "$build/source.c" "$build/local.h" "$tsrc/"
+        if [[ $3 == header ]]; then
+            ln -f "$build/local.h" "$tsrc/local.h"
+        else
+            ln -sf "$build/source.c" "$tsrc/source.c"
+        fi
+        mark_extensions_ready
+        ;;
+    after-callback)
+        replace_header() { ln -f "$build/local.h" "$tsrc/local.h"; }
+        prepare_steps+=(replace_header)
+        ;;
+    callback-failure)
+        prepare_steps+=(false)
+        ;;
+esac
+prepare_target_sources
+''', BASE, tmp_path, item)
+    assert result.returncode != 0 and "unexpected bundle" not in result.stderr, result
+    if item != "callback-failure":
+        assert "regular staged copy" in result.stderr, result
+    if item in {"after-callback", "callback-failure"}:
+        assert not (tree / ".extensions-ready").exists()
+    assert header.read_text() == '#include "sqlite3.h"\n'
+    assert origin.read_text() == '#include "local.h"\n'
+
+
+@pytest.mark.parametrize("order", ["before", "after"])
+@pytest.mark.parametrize("name", ["fp16", "fp16.h"])
+def test_plain_header_and_pblob_reserve_the_same_namespace(tmp_path, name, order):
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    for filename in ("sqlite_build.sh", "sqlite_ext_pblob.sh"):
+        shutil.copy2(BASE / filename, harness)
+    shutil.copytree(BASE / "tool", harness / "tool")
+    hook = harness / ("sqlite_ext_a.sh" if order == "before" else "sqlite_ext_z.sh")
+    hook.write_text('add_plain_source "$base/helper.c"\n' + f'add_header "$base/{name}"\n')
+    root = tmp_path / "root"
+    env = dict(os.environ, USE_EXTRAS="1", OUT_DIR=str(root), SQLITE_ENABLE_PBLOB="1")
+    result = subprocess.run([harness / "sqlite_build.sh", "--preset", "bare"],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode and f"Duplicate staged basename: {name}" in result.stderr, result
+    assert not (root / "cache").exists()

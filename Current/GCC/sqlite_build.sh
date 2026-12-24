@@ -17,7 +17,9 @@ declare lockfd archive_hash tcl version
 # Configure and Make arguments, ordered extension sources, and hook registrations.
 declare -a configure_args=() options=() extra_src=()
 declare -a sources=() names=() macros=() hooks=()
-declare -a guard_sources=()
+declare -a guard_sources=() plain_sources=() plain_names=()
+declare -a headers=() header_names=() input_records=() hook_defines=()
+declare -a dependency_names=() dependency_files=()
 declare -a separate_names=() hook_inputs=() make_extensions=()
 declare -i stock_count=0
 declare -a download_urls=() download_targets=()
@@ -212,6 +214,7 @@ refresh_sqlite_source() {
 # Assemble the default SQLite options and flags for the selected dependencies.
 set_build_options() {
     set_sqlite_defaults
+    options+=("${hook_defines[@]}")
     if (( USE_ICU )); then add_icu_flags; fi
     if (( SQLITE_EXTRA )); then add_zlib_flags; fi
 }
@@ -290,15 +293,26 @@ validate_extension_names() {
     local name previous index guard separate=0
     local -a seen=()
     local -A guards=()
-    for name in "${names[@]}" "${separate_names[@]}"; do
-        [[ ${name##*/} != misc_ext_init.c ]] || die 'misc_ext_init.c is reserved for the dispatcher.'
+    for name in "${names[@]}" "${separate_names[@]}" "${plain_names[@]}" \
+                "${header_names[@]}" "${dependency_names[@]}"; do
+        case ${name##*/} in
+            misc_ext_init.c|.extension-sources|.extensions-ready)
+                die "$name is reserved for the build driver." ;;
+        esac
         [[ -n $name && $name != */* ]] || die "Expected a staged basename: $name"
         for previous in "${seen[@]}"; do
             [[ $previous != "$name" ]] || die "Duplicate staged basename: $name"
         done
         seen+=("$name")
     done
-    (( ${#macros[@]} == ${#seen[@]} )) || die 'Extension source and guard counts differ.'
+    for name in "${names[@]}" "${plain_names[@]}" "${separate_names[@]}"; do
+        [[ $name == *.[cC] ]] || die "Expected a C source: $name"
+    done
+    for name in "${header_names[@]}"; do
+        [[ $name != *.[cC] ]] || die "Expected a header, got a C source: $name"
+    done
+    (( ${#macros[@]} == ${#names[@]} + ${#separate_names[@]} )) ||
+        die 'Extension source and guard counts differ.'
     # add_source recorded its guard positions. The remaining positions belong
     # to separately compiled sources in their own registration order.
     for index in "${!macros[@]}"; do
@@ -328,17 +342,31 @@ register_stock_extensions() {
 
 # Source each project hook in filename order so it can register sources and callbacks.
 load_project_hooks() {
-    local hook
+    local hook hook_owner roots includes steps static index
     hooks=("$base"/sqlite_ext_*.sh)
     for hook in "${hooks[@]}"; do
+        hook_owner=${hook##*/}
+        roots=$(( ${#names[@]} + ${#plain_names[@]} ))
+        includes=${#headers[@]}
+        steps=${#prepare_steps[@]}
+        static=${#separate_names[@]}
         # shellcheck source=/dev/null
         source "$hook"
+        if (( roots == ${#names[@]} + ${#plain_names[@]} )); then
+            (( includes == ${#headers[@]} )) || die "$hook_owner needs a C source for its headers."
+            (( steps == ${#prepare_steps[@]} || static < ${#separate_names[@]} )) ||
+                die "$hook_owner needs a C source for its preparation callback."
+        fi
+        for (( index=static; index<${#separate_names[@]}; index++ )); do
+            record_input static "${separate_names[index]}"
+        done
     done
 }
 
 # Install the initializer guards and place the dispatcher before project sources.
 # Separately compiled extensions also register a macro, even with no other sources.
 finalize_extension_list() {
+    extra_src=()
     if (( ${#macros[@]} )); then
         local -a paths=("${names[@]/#/tsrc/}")
         options+=(-DSQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit "${macros[@]/#/-DSQLITE_ENABLE_}")
@@ -348,6 +376,7 @@ finalize_extension_list() {
             "${paths[@]:stock_count}"
         )
     fi
+    extra_src+=("${plain_names[@]/#/tsrc/}")
 }
 
 # Display the effective preset switches and output root.
@@ -371,6 +400,7 @@ write_toolchain_inputs() {
     "$CC" -dumpmachine
     "$CC" --version
     printf '%s\n' "${configure_args[@]}" "${options[@]}" "${extra_src[@]}" "${make_extensions[@]}"
+    if (( ${#input_records[@]} )); then printf '%s\n' "${input_records[@]}"; fi
     for var in CFLAGS CPPFLAGS LDFLAGS CPATH LIBRARY_PATH PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR; do
         printf '%s=%s\n' "$var" "${!var-}"
     done
@@ -403,7 +433,8 @@ system_zlib_available() {
 # Emit SHA-256 records for the build scripts, registered sources and header archives.
 write_input_digests() {
     sha256sum -- "$base/sqlite_build.sh" "$base"/tool/*.sh "$base"/tool/*.tcl \
-        "${hooks[@]}" "${sources[@]}" "${header_archives[@]}" "${hook_inputs[@]}"
+        "${hooks[@]}" "${sources[@]}" "${plain_sources[@]}" "${headers[@]}" \
+        "${header_archives[@]}" "${hook_inputs[@]}"
 }
 
 # Reconfigure on a manifest change and record inputs after all configure checks succeed.
@@ -431,7 +462,7 @@ verify_configured_zlib() {
 prepare_target_sources() {
     [[ ! -L $tsrc ]] || die "Expected a regular staging directory: $tsrc"
     prepare_target_tree
-    if (( ${#macros[@]} == 0 )); then return 0; fi
+    if (( ${#macros[@]} + ${#plain_names[@]} == 0 )); then return 0; fi
     check_staged_paths
     claim_extension_names
     if extensions_need_staging; then
@@ -439,13 +470,29 @@ prepare_target_sources() {
         copy_extension_sources
         select_tcl_interpreter
         run_extension_prepare_hooks
-        generate_extension_dispatcher
-        verify_dispatcher_entries
+        # A callback can change a file even when no dispatcher is requested.
+        verify_staged_inputs
+        if (( ${#macros[@]} )); then
+            generate_extension_dispatcher
+            verify_dispatcher_entries
+        fi
         bundle_extension_headers
         mark_extensions_ready
     else
-        check_private_sources "${names[@]}"
+        verify_staged_inputs
     fi
+}
+
+# Missing inputs can be repaired before staging. After preparation all files
+# must be present and private, including headers used by a plain-only build.
+verify_staged_inputs() {
+    local name
+    check_staged_paths
+    for name in "${names[@]}" "${plain_names[@]}" "${header_names[@]}" \
+                "${separate_names[@]}" "${dependency_files[@]}"; do
+        [[ -s $tsrc/$name ]] || die "Missing or empty staged input: $name"
+    done
+    check_private_sources "${names[@]}" "${plain_names[@]}" "${header_names[@]}" "${dependency_files[@]}"
 }
 
 # Run the upstream target-source rule, forcing regeneration for a missing header.
@@ -459,13 +506,16 @@ prepare_target_tree() {
 # this record across failed attempts, independently of the readiness stamp.
 claim_extension_names() {
     local record=$tsrc/.extension-sources requested=$work/extension-sources name
-    printf '%s\0' "${guard_sources[@]}" "${macros[@]}" > "$requested"
+    printf '%s\0' guarded "${guard_sources[@]}" guards "${macros[@]}" \
+        plain "${plain_names[@]}" headers "${header_names[@]}" dependencies "${dependency_names[@]}" \
+        inputs "${input_records[@]}" > "$requested"
     if [[ -e $record || -L $record ]]; then
         [[ -f $record && ! -L $record ]] && cmp -s -- "$record" "$requested" ||
             die "Staged extension ownership changed: $record"
         return
     fi
-    for name in "${guard_sources[@]}"; do
+    for name in "${guard_sources[@]}" "${plain_names[@]}" "${header_names[@]}" \
+                "${dependency_names[@]}"; do
         [[ ! -e $tsrc/$name && ! -L $tsrc/$name ]] ||
             die "Extension basename already owned by SQLite: $name"
     done
@@ -475,9 +525,10 @@ claim_extension_names() {
 # Return success when selected source files or their preparation stamp are stale.
 extensions_need_staging() {
     local staged
-    if (( ${#macros[@]} == 0 )); then return 1; fi
+    if (( ${#macros[@]} + ${#plain_names[@]} == 0 )); then return 1; fi
     if [[ ! -f $extension_stamp || $build/.target_source -nt $extension_stamp ]]; then return 0; fi
-    for staged in "${extra_src[@]}" "${separate_names[@]/#/tsrc/}"; do
+    for staged in "${extra_src[@]}" "${separate_names[@]/#/tsrc/}" \
+                  "${header_names[@]/#/tsrc/}" "${dependency_files[@]/#/tsrc/}"; do
         if [[ ! -s $build/$staged ]]; then return 0; fi
     done
     return 1
@@ -504,12 +555,16 @@ check_staged_paths() {
     [[ -d $tsrc && ! -L $tsrc ]] || die "Expected a regular staging directory: $tsrc"
     [[ ! -L $tsrc/misc_ext_init.c && ( ! -e $tsrc/misc_ext_init.c || -f $tsrc/misc_ext_init.c ) ]] ||
         die "Expected a regular dispatcher: $tsrc/misc_ext_init.c"
-    for name in "${names[@]}" "${separate_names[@]}"; do
+    for name in "${dependency_names[@]}"; do
+        [[ ! -L $tsrc/$name ]] || die "Linked dependency path: $name"
+    done
+    for name in "${names[@]}" "${separate_names[@]}" "${plain_names[@]}" "${header_names[@]}" \
+                "${dependency_files[@]}" .extensions-ready .extension-sources; do
         [[ ! -L $tsrc/$name && ( ! -e $tsrc/$name || -f $tsrc/$name ) &&
             ! $tsrc/$name -ef $tsrc/misc_ext_init.c ]] ||
             die "Expected a separate regular staged copy: $name"
     done
-    check_private_sources misc_ext_init.c "${separate_names[@]}"
+    check_private_sources misc_ext_init.c .extensions-ready .extension-sources "${separate_names[@]}"
 }
 
 # Finish copying the whole group before replacing any destination. Renames
@@ -517,11 +572,12 @@ check_staged_paths() {
 copy_extension_sources() (
     local pending name
     check_staged_paths
-    if (( ${#sources[@]} == 0 )); then return 0; fi
+    local -a files=("${sources[@]}" "${plain_sources[@]}" "${headers[@]}")
+    if (( ${#files[@]} == 0 )); then return 0; fi
     pending=$(mktemp -d -- "$tsrc/.sources.XXXXXXXX")
     trap 'rm -rf -- "${pending:?}"' EXIT
-    cp -- "${sources[@]}" "$pending/"
-    for name in "${names[@]}"; do
+    cp -- "${files[@]}" "$pending/"
+    for name in "${names[@]}" "${plain_names[@]}" "${header_names[@]}"; do
         mv -fT -- "$pending/$name" "$tsrc/$name"
     done
 )
@@ -565,8 +621,14 @@ verify_dispatcher_entries() {
 
 # Inline local extension headers in the staged C sources using the selected Tcl.
 bundle_extension_headers() {
-    if (( ${#names[@]} == 0 )); then return 0; fi
-    (cd "$tsrc" && BUNDLE_EXTRA_SRC_TRACE=${BUNDLE_EXTRA_SRC_TRACE:-0} "$tcl" "$base/tool/bundle_extra_src.tcl" "${names[@]}")
+    local -a roots=("${names[@]}" "${plain_names[@]}")
+    if (( ${#roots[@]} == 0 )); then return 0; fi
+    local tool=bundle_extra_src.tcl
+    if (( ${#header_names[@]} )); then
+        tool=bundle_staged.tcl
+        roots+=(--headers "${header_names[@]}")
+    fi
+    (cd "$tsrc" && BUNDLE_EXTRA_SRC_TRACE=${BUNDLE_EXTRA_SRC_TRACE:-0} "$tcl" "$base/tool/$tool" "${roots[@]}")
 }
 
 # Mark the fully prepared target sources as available for the next build.
