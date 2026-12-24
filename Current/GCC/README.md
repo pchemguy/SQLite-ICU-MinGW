@@ -672,14 +672,20 @@ pytest -q -rs test_harness.py
 pytest -q -rs test_harness.py -k "static_rules or file_helpers or vec1_symlink or staged_writes or bundle or dispatcher"
 ```
 
+To check staged header ownership without building SQLite, run the following selection. It exercises the driver with and without declared headers, compares staged and standalone expansion, and checks both PBLOB hook orders, failed FP16 installs and retries.
+
+```bash
+pytest -q -rs test_harness.py -k "driver_only_rewrites or bundle or fp16 or pblob or plain_staging"
+```
+
 The static hook tests check argument boundaries and fragment order. They load `vec1.mk` into a small GNU Make fixture to check the prerequisites and link inputs of each target, including the order of objects supplied by two hooks. They also verify that the link settings stay local to the target.
 
-The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, FP16 collisions in both hook orders, linked destinations, rollback and retry, warm reuse, SQLite-owned names, preservation of shared headers, cycle detection before rewriting, and dispatcher generation. The `#pragma once` cases compile the expanded C with GCC, including an inactive first include and two independent roots. The dispatcher checks cover definition matching, multiline comments in macros, wrapper arguments, packed filename lists, reserved paths, failed retries, missing or exchanged guards and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
+The helper suite also covers parity with MSVC, source aliases, interrupted writes, occupied temporary names, linked destinations, warm reuse, SQLite-owned names, preservation of shared headers, cycle detection before rewriting and dispatcher generation. The `#pragma once` cases compile the expanded C with GCC, including an inactive first include and two independent roots. The dispatcher checks cover definition matching, multiline comments in macros, wrapper arguments, packed filename lists, reserved paths, failed retries, missing or exchanged guards and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
 
 #### Helper and native preset tests
 
 > [!IMPORTANT]
-> Both commands below perform native builds. A cold run downloads sources. Missing packages can trigger automatic APT or DNF installation, including `sudo` for ordinary users and an APT index refresh. Provide the native toolchain, `pkg-config`, `ldd`, and `readelf`.
+> Including `test_presets.py` runs native builds. A cold run downloads sources. Missing packages can trigger automatic APT or DNF installation, including `sudo` for ordinary users and an APT index refresh. Provide the native toolchain, `pkg-config`, `ldd`, and `readelf`.
 
 Run the helpers and native presets in your existing interpreter without creating a child Python environment. Use `--build-root ../out-tests` to retain the cache and last build between runs. Choose a **dedicated** root separate from your working `out`. The tests publish several presets and leave the last hook selection in place.
 
@@ -689,7 +695,9 @@ If the checkout path contains spaces, replace `../out-tests` with a dedicated ab
 pytest -v -rs test_harness.py test_presets.py --build-root ../out-tests
 ```
 
-For an optional [deployment check](#shared-sqlite), append `--check-deployment` to the pytest command above. The tests repeat `ldd` and the shared client’s SQL probe with `LD_LIBRARY_PATH` unset for both commands. All dependencies must resolve without the override. The client must still load the packaged SQLite library and report the same source ID and `EXTRA_AUTOEXT` flag.
+To exercise plain C, nested includes and changes to the hook selection in isolation, run `pytest -v -rs test_presets.py::test_plain_hook --build-root ../out-tests`. Use the same dedicated build root for this native test.
+
+For an optional [deployment check](#shared-sqlite), append `--check-deployment` to either native pytest command. The tests repeat `ldd` and the shared client’s SQL probe with `LD_LIBRARY_PATH` unset for both commands. All dependencies must resolve without the override. The client must still load the packaged SQLite library and report the same source ID and `EXTRA_AUTOEXT` flag.
 
 - [Helper tests](./tests/test_harness.py) also exercise cache, downloads, archive layout, and dependency handling with local fixtures.
 - [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact.
