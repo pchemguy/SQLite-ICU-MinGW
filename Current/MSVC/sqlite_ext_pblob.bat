@@ -135,7 +135,6 @@ endlocal & exit /b %EXIT_STATUS%
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-:: The same pair selects the compiler guard and verifies the staged initializer.
 call "%TOOLDIR%\stage_sources.bat" "%~nx0" PBLOB "%CACHEDIR%\SQLitePackedBlob\src\pblob.c"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 

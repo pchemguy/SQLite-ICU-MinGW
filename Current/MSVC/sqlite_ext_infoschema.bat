@@ -73,7 +73,6 @@ endlocal & exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-:: The same pair selects the compiler guard and verifies the staged initializer.
 call "%TOOLDIR%\stage_sources.bat" "%~nx0" INFOSCHEMA "%CACHEDIR%\SQLiteInfoSchema\src\infoschema.c"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 if "%SQLITE_ENABLE_ENVIRON%"=="1" (set "OPT_XTRA=%OPT_XTRA% -DSQLITE_ENABLE_ENVIRON")
