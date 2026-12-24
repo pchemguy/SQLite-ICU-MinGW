@@ -650,7 +650,7 @@ With `SQLITE_EXTRA=1`, `:EXTRA_SRC_STOCK` selects the following 15 modules from 
 
 ### Source-preparation tools
 
-The driver and the four bundled hooks for amalgamated extensions call [`stage_sources.bat`](tool/stage_sources.bat) with an owner followed by pairs of arguments. Use `ext/misc` for the stock group or `%~nx0` in a hook. Supply at least one C source. The helper stages each file under its basename in `%TSRC%`.
+The driver and the four bundled hooks for amalgamated extensions call [`stage_sources.bat`](tool/stage_sources.bat) with an owner followed by pairs of arguments. Use `ext/misc` for the stock group or `%~nx0` in a hook. Supply at least one `.c` source. The helper stages each file under its basename in `%TSRC%`. Within a driver run, declare each basename once, even across calls by the same owner. The check ignores case. A subsequent build can restage the same inputs.
 
 | Argument pair | How the helper uses the file |
 |---|---|
@@ -658,7 +658,22 @@ The driver and the four bundled hooks for amalgamated extensions call [`stage_so
 | `--plain "helper.c"` | Bundles C code that needs no SQLite registration. The path goes into `PLAIN_SRC` for the driver to append after the dispatcher decision. |
 | `--header "helper.h"` | Stages a local include with the same ownership checks. The bundler follows it from the C sources. Headers stay out of both source lists. |
 
+Use a `.c` file for each guarded or plain input. Use `--header` for local includes such as `.h` and `.inc` files. A C file cannot serve as a header. Role and duplicate checks precede copying.
+
 One call can mix all three kinds of input. The helper copies the entire group, changes to `%TSRC%`, passes only the guarded sources to the initializer patcher, then bundles all C sources. A group without guarded sources skips the patcher. The helper publishes compiler definitions and both source lists only after the bundle succeeds. Vec1 uses its own adapter and the same initializer patcher.
+
+Declare every local dependency with its C source in the same call, including transitive headers. A source path such as `src\inc\helper.h` becomes `tsrc\helper.h`. Write `#include "helper.h"` or `#include <helper.h>`. An include spelled `"inc/helper.h"` still refers to a subdirectory. Every declared header must be reachable by literal includes from the group’s C roots. An unused or unreachable declaration fails the stage. Compiler-supplied external headers can remain undeclared. A later hook cannot retroactively expand a missing include in an earlier group.
+
+For a plain module whose `helper.h` includes `values.inc`, place this hook beside the driver. The implementation and both local includes reside under `src`.
+
+```cmd
+@echo off
+call "%TOOLDIR%\stage_sources.bat" "%~nx0" ^
+    --plain "%PROJDIR%\src\helper.c" ^
+    --header "%PROJDIR%\src\helper.h" ^
+    --header "%PROJDIR%\src\values.inc"
+exit /b %ERRORLEVEL%
+```
 
 SQLite’s `jimsh0.exe` runs the following tools.
 
@@ -668,8 +683,9 @@ SQLite’s `jimsh0.exe` runs the following tools.
 | [`patch_sqlite_vec1.tcl`](tool/patch_sqlite_vec1.tcl) | Pass the upstream source path and the output path. The hook adds `--owner "%~nx0"`. Absolute paths work from any directory. | Stages a fresh `tsrc\vec1.c` for [static dispatch](#tcl-adapter-and-per-connection-dispatch). |
 | [`patch_sqlite_misc_autoext.tcl`](tool/patch_sqlite_misc_autoext.tcl) | Run from `tsrc` with `--expect-guards GUARD FILE ...` or just the staged C filenames. | Adapts or recognizes initializers and writes `misc_ext_init.c` in the current directory, preserving earlier registrations. |
 | [`bundle_extra_src.tcl`](tool/bundle_extra_src.tcl) | Run from `tsrc` with bare C or header filenames. | Resolves local includes from `tsrc` and rewrites staged files in place, dependencies first. |
+| [`bundle_staged.tcl`](tool/bundle_staged.tcl) | Run from `tsrc` with C roots, `--headers` and the declared include basenames. | Runs the ordinary bundler and checks the resulting include graph before the helper publishes the group. |
 
-Keep `stage_sources.bat`, the four Tcl scripts and [`file_utils.tcl`](tool/file_utils.tcl) together in `TOOLDIR`. Each Tcl script converts backslashes in `[info script]` before calling Jim’s `file dirname`, so it can find the helper from any working directory.
+Keep `stage_sources.bat`, the five Tcl scripts and [`file_utils.tcl`](tool/file_utils.tcl) together in `TOOLDIR`. Each Tcl script converts backslashes in `[info script]` before calling Jim’s `file dirname`, so it can find the helper from any working directory.
 
 Run the patcher on regular files staged in `tsrc`. Quote an existing filename containing spaces. In filename-only mode, an argument that does not identify an existing file can hold a space-separated list of simple filenames. In paired mode, each filename is literal. For example, `--expect-guards DEMO demo.c` checks that the initializer in `demo.c` requires `SQLITE_ENABLE_DEMO`. Supply the suffix `DEMO` without the prefix. The patcher identifies an input by its staged path, so identical registrations at the same path count as retries.
 
@@ -759,7 +775,7 @@ A static hook selects separately compiled objects for the SQLite archive, DLL, a
 | `TLIBS` | The caller’s link inputs followed by the objects from each enabled static hook | SQLite’s librarian and linker commands |
 | `STATIC_RULES` | One `/f "path"` argument per static hook | Both NMake calls in `:SQLITE_BUILD`, after SQLite’s `Makefile.msc` |
 
-`:BUILD_OPTIONS` clears `EXTRA_SRC`, `PLAIN_SRC`, `OPT_XTRA`, `STATIC_EXTRA`, and `STATIC_RULES`. It preserves the caller’s `TLIBS` and sets `SQLITE_MAKEFILE` to SQLite’s upstream `Makefile.msc`. Disabled hooks leave all settings untouched. The driver tests `if defined STATIC_EXTRA`, so setting it to `0` would still request the dispatcher.
+`:BUILD_OPTIONS` clears `EXTRA_SRC`, `PLAIN_SRC`, the per-run basename list `STAGED_NAMES`, `OPT_XTRA`, `STATIC_EXTRA`, and `STATIC_RULES`. It preserves the caller’s `TLIBS` and sets `SQLITE_MAKEFILE` to SQLite’s upstream `Makefile.msc`. Disabled hooks leave all settings untouched. The driver tests `if defined STATIC_EXTRA`, so setting it to `0` would still request the dispatcher.
 
 #### Resulting build pipeline
 
@@ -949,7 +965,7 @@ Run these pytest commands from the [tests directory](tests) in an MSVC developer
 pytest
 ```
 
-To omit only the four full SQLite builds and keep the nine Vec1 smoke checks, run `pytest --ignore=test_vec1_slow.py` or [skip_vec1.bat](tests/skip_vec1.bat). The wrapper forwards pytest arguments and returns its exit status. The [pytest configuration](tests/pytest.ini) and [conftest.py](tests/conftest.py) live alongside the tests. The suite sets the asynchronous fixture loop scope to `function` and also works without pytest-asyncio.
+To skip the four default Vec1 builds and keep the nine Vec1 smoke checks, run `pytest --ignore=test_vec1_slow.py` or [skip_vec1.bat](tests/skip_vec1.bat). The wrapper forwards pytest arguments and returns its exit status. The [pytest configuration](tests/pytest.ini) and [conftest.py](tests/conftest.py) live alongside the tests. The suite sets the asynchronous fixture loop scope to `function` and also works without pytest-asyncio.
 
 | What you want to verify | How to check it |
 |---|---|
@@ -960,6 +976,7 @@ To omit only the four full SQLite builds and keep the nine Vec1 smoke checks, ru
 | Initializer conversion | `pytest -q -rs test_autoext.py` checks that comments and registration calls following `(void)pzErrMsg;` survive on the same line or the next line. It also covers definition matching, wrapper arguments, repeated inputs, spliced comments, reserved macros, corrupt or linked dispatchers, exchanged guards, reserved paths and rejection of invalid or conflicting groups before installation. It uses bootstrap Jim when available or falls back to `tclsh`. |
 | Tcl staging and recovery | `pytest -q -rs test_file_utils.py test_vec1.py -k "not native"` uses `out\build\jimsh0.exe` when available. Otherwise, it uses `tclsh` on `PATH`. It covers backslash aliases, missing `pid`, occupied siblings, failed writes and renames, short copies, deep include cycles, retained backups, retries after cleanup failures, and standalone copy and replacement tools. The native junction case uses the built Jim and creates temporary directory junctions with `mklink /J`. |
 | Export parsing | `pytest -q -rs test_exports.py -k "not native"` exercises synthetic x86/x64 symbol lists and an injected final flush failure using the built `out\build\jimsh0.exe` or `tclsh` on `PATH`. It requires neither MSVC nor a built SQLite DLL. |
+| Native plain C builds | From `tests` in a matching x86 or x64 developer prompt, set `SQLITE_TEST_PLAIN_BUILD=1` and run `python -m pytest -q test_plain_slow.py` with a space-free temporary directory. Prepopulate `out\cache\sqlite.zip` and, for the stock case, `out\cache\zlib.tar.gz` under the harness root. [These tests](tests/test_plain_slow.py) build plain-only, guarded, stock and real scalar Vec1 combinations. Each checks the generated sections, CLI, DEF and DLL exports and calls the plain function through the import and static libraries. Each linked client runs SQL on two connections. |
 | Native Vec1 command | Run `pytest -q -rs test_vec1_slow.py` in initialized x86 and x64 prompts. |
 | Native Vec1 prerequisites | [test_vec1_slow.py](tests/test_vec1_slow.py) uses the cached `out\cache\sqlite.zip` and an isolated copy of the harness. Use a space-free temporary directory. Each configuration has a fresh build base. Native cases skip without the toolchain or ZIP. |
 | Native Vec1 coverage | Cases cover dual Vec1 with `alpha`, scalar Vec1 alone, disabled Vec1, and `alpha` with the Vec1 hook and fragment removed. Tests check the selected object files, CLI queries, archive symbols, the generated `sqlite3.def`, and two connections per static or import-library client. Both `alpha` cases also check that the archive retains an object inherited through `TLIBS`. Each case also checks the [packaged DLL](#verify-vec1) with `dumpbin /exports`. The test matches the exported names for `sqlite3_open`, Vec1 and `alpha` and rejects an exported AVX2 bridge. |

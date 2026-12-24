@@ -137,3 +137,36 @@ def test_plain_sources_do_not_request_a_dispatcher(tmp_path, mode):
     if mode == "mixed":
         registry = (target / "misc_ext_init.c").read_text()
         assert registry.count("rc = sqlite3") == 1 and "sqlite3DemoInit(db)" in registry
+
+
+def test_duplicate_across_calls_and_fresh_driver_retry(tmp_path):
+    """Reject the second submission before copying. Another driver run may restage the file."""
+    jim = BASE / "out/build/jimsh0.exe"
+    tcl = str(jim) if jim.is_file() else shutil.which("tclsh")
+    if not tcl:
+        pytest.skip("requires Jim or Tcl")
+    target = tmp_path / "tsrc"
+    target.mkdir()
+    source = tmp_path / "demo.c"
+    (tmp_path / "stage.bat").write_bytes(
+        b"@echo off\r\nsetlocal EnableDelayedExpansion\r\n"
+        b"call :BUILD_OPTIONS || exit /b 1\r\n"
+        b'call "%TOOLDIR%\\stage_sources.bat" group --plain "%~dp0demo.c" || exit /b 2\r\n'
+        b'echo changed>"%~dp0demo.c"\r\n'
+        b'call "%TOOLDIR%\\stage_sources.bat" group DEMO "%~dp0.\\DEMO.C"\r\n'
+        b'set "RC=%ERRORLEVEL%"\r\necho plain=[%PLAIN_SRC%]\r\necho guarded=[%EXTRA_SRC%]\r\n'
+        b'exit /b %RC%\r\n' + (BASE / "sqlite_msbuild.bat").read_bytes()
+    )
+    for number in range(2):
+        original = f"int demo_value(void){{return {number};}}\n"
+        source.write_text(original)
+        result = subprocess.run(
+            [os.environ["COMSPEC"], "/d", "/c", "stage.bat"], cwd=tmp_path, timeout=30,
+            env=dict(os.environ, TSRC=str(target), TOOLDIR=str(BASE / "tool"), TCLSH_CMD=tcl,
+                     STAGED_NAMES='"demo.c"', NO_COLOR="1"), capture_output=True, text=True)
+        assert result.returncode == 1 and "duplicate staged basename" in result.stderr, result
+        assert "guarded=[]" in result.stdout
+        plain = next(line for line in result.stdout.splitlines() if line.startswith("plain="))
+        assert plain.count("demo.c") == 1
+        assert (target / "demo.c").read_text() == original
+        assert not (target / "misc_ext_init.c").exists()

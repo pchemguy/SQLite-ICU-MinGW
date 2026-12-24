@@ -314,6 +314,7 @@ set "SYMBOLS=0"
 rem set "WITHOUT_JIMSH=1"
 set "EXTRA_SRC="
 set "PLAIN_SRC="
+set "STAGED_NAMES="
 
 set "OPT_XTRA="
 set OPT_XTRA=%OPT_XTRA% ^

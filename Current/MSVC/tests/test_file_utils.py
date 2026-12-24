@@ -496,3 +496,24 @@ def test_msvc_jim_rejects_dispatcher_reparse(tmp_path, run, simulated_jim):
     (tmp_path / "real.c").write_text("int sqlite3RealInit(sqlite3 *db){return 0;}\n")
     run(simulated_jim, TOOL / "patch_sqlite_misc_autoext.tcl", "real.c", error="reparse point")
     assert registry.read_text() == original
+
+
+@pytest.mark.parametrize("operand", ['"api.inc"', '<api.inc>', '"inc/api.inc"', '<inc/api.inc>'])
+def test_declared_include_must_reach_staged_basename(tmp_path, run, operand):
+    """Keep compiler headers intact and verify nested dependencies using the actual graph."""
+    (tmp_path / "demo.c").write_text('#include "a b.h"\n#include <vendor/platform.h>\n')
+    (tmp_path / "a b.h").write_text(f'#include {operand}\n')
+    (tmp_path / "api.inc").write_text("int demo_value(void);\n")
+    failure = "api.inc: declared header" if "/" in operand else None
+    run("bundle_staged.tcl", "demo.c", "--headers", "a b.h", "api.inc", error=failure)
+    data = (tmp_path / "demo.c").read_text()
+    assert "#include <vendor/platform.h>" in data
+    assert ("int demo_value(void);" in data) == (failure is None)
+
+
+def test_declared_include_cannot_depend_on_an_earlier_group(tmp_path, run):
+    (tmp_path / "first.c").write_text('#include "late.h"\n')
+    run("bundle_extra_src.tcl", "first.c")
+    (tmp_path / "second.c").write_text('int other(void){return 1;}\n')
+    (tmp_path / "late.h").write_text("#define VALUE 1\n")
+    run("bundle_staged.tcl", "second.c", "--headers", "late.h", error="late.h: declared header")

@@ -10,13 +10,15 @@
 ::              include that the bundler will follow from a C source.
 ::          %3  Literal file path, absolute or relative to the caller's
 ::              working directory. The staged copy keeps the basename.
-::          Repeat pairs as needed. Include at least one C source.
+::          Include at least one .c root. Declare each basename once per
+::          driver run. Include local headers by basename in this group.
 :: INPUT:   TSRC points to an existing staging directory.
 ::          TCLSH_CMD and TOOLDIR select Jim and its companion tools.
 :: OUTPUT:  Reserve staged basenames for this caller. Copy the group and check
 ::          all guards against their own initializers before patching. Bundle
-::          all C sources. Publish OPT_XTRA, EXTRA_SRC and PLAIN_SRC only on
-::          success. Preserve Jim's signed exit status.
+::          all C sources and check declared includes. Publish OPT_XTRA,
+::          EXTRA_SRC, PLAIN_SRC and STAGED_NAMES only on success. Preserve
+::          Jim's signed exit status.
 :: EXAMPLE: Stage two stock extensions from SQLite's ext\misc directory.
 ::          call "%TOOLDIR%\stage_sources.bat" "ext/misc" CSV "csv.c" ROT "rot13.c"
 ::          if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
@@ -28,6 +30,7 @@ set "OWNER=%~1"
 if not defined OWNER goto :USAGE
 set "SOURCES="
 set "MISC_EXT="
+set "HEADERS="
 set "PAIRS="
 shift
 
@@ -35,8 +38,16 @@ shift
 
 if "%~1"=="" goto :READY
 if "%~2"=="" goto :USAGE
+rem Ownership on disk permits retries. This list covers only the current run.
+for %%F in (%STAGED_NAMES%) do if /i "%%~F"=="%~nx2" goto :DUPLICATE
+set STAGED_NAMES=%STAGED_NAMES% "%~nx2"
 set SOURCES=%SOURCES% "%~2"
-if /i "%~1"=="--header" goto :NEXT_PAIR
+if /i "%~1"=="--header" (
+    if /i "%~x2"==".c" goto :BAD_HEADER
+    set HEADERS=%HEADERS% "%~nx2"
+    goto :NEXT_PAIR
+)
+if /i not "%~x2"==".c" goto :BAD_SOURCE
 set MISC_EXT=%MISC_EXT% "%~nx2"
 if /i "%~1"=="--plain" (
     set PLAIN_SRC=%PLAIN_SRC% ""%TSRC%\%~nx2""
@@ -50,6 +61,18 @@ if /i "%~1"=="--plain" (
 shift
 shift
 goto :PAIR
+
+:DUPLICATE
+echo %ERROR% "%OWNER%" duplicate staged basename "%~nx2" for %~1 "%~2". 1>&2
+exit /b 1
+
+:BAD_HEADER
+echo %ERROR% "%OWNER%" expected a local include for --header "%~2", got a C source. 1>&2
+exit /b 1
+
+:BAD_SOURCE
+echo %ERROR% "%OWNER%" expected a .c source for %~1 "%~2". 1>&2
+exit /b 1
 
 :USAGE
 
@@ -85,13 +108,17 @@ if not "%EXIT_STATUS%"=="0" goto :FAILED
 
 set "STAGE=Bundle MISC_EXT"
 set "SCRIPT=bundle_extra_src.tcl"
+if defined HEADERS (
+    set "SCRIPT=bundle_staged.tcl"
+    set MISC_EXT=%MISC_EXT% --headers %HEADERS%
+)
 echo:
 echo %INFO% ========== %STAGE% ===========
 "%TCLSH_CMD%" "%TOOLDIR%\%SCRIPT%" %MISC_EXT%
 set "EXIT_STATUS=%ERRORLEVEL%"
 if not "%EXIT_STATUS%"=="0" goto :FAILED
 
-endlocal & set "OPT_XTRA=%OPT_XTRA%" & set "EXTRA_SRC=%EXTRA_SRC%" & set "PLAIN_SRC=%PLAIN_SRC%" & exit /b 0
+endlocal & set "OPT_XTRA=%OPT_XTRA%" & set "EXTRA_SRC=%EXTRA_SRC%" & set "PLAIN_SRC=%PLAIN_SRC%" & set STAGED_NAMES=%STAGED_NAMES%& exit /b 0
 
 :FAILED
 
