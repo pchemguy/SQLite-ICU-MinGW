@@ -17,6 +17,7 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="executes Windows CMD an
 COPY = "copy_here.tcl"
 PATCH = "patch_sqlite_misc_autoext.tcl"
 BUNDLE = "bundle_extra_src.tcl"
+BUNDLE_STAGED = "bundle_staged.tcl"
 ADAPT = "patch_sqlite_vec1.tcl"
 STOCK_NAMES = ("compress csv decimal fuzzer noop prefixes regexp remember rot13 "
                "series sha1 shathree sqlar uint uuid").split()
@@ -49,7 +50,7 @@ def staging_tools(tmp_path):
     tools = tmp_path / "staging tools"
     tools.mkdir()
     shutil.copyfile(STOCK / "tool/stage_sources.bat", tools / "stage_sources.bat")
-    for script in (COPY, PATCH, BUNDLE, ADAPT):
+    for script in (COPY, PATCH, BUNDLE, BUNDLE_STAGED, ADAPT):
         (tools / script).write_text("""
 import os
 from pathlib import Path
@@ -358,6 +359,38 @@ def test_stage_pairs_define_the_same_compiler_switches(tmp_path, guards):
         assert result.returncode != 0 and "SQLITE_ENABLE_ALPHA" in result.stderr, result
         assert "flags=[-DKEEP]" in result.stdout and "extra=[initial.c]" in result.stdout
         assert not (tmp_path / "tsrc/misc_ext_init.c").exists()
+
+
+@pytest.mark.parametrize("args,trace", [
+    ('--header "helper.h"', []),
+    ('--plain "helper.h"', []),
+    ('DEMO "demo.h"', []),
+    ('--header "a.c" --plain "b.c"', []),
+    ('--plain "a.c" --plain "A.C"', []),
+    ('DEMO "a.c" --plain "dir/a.c"', []),
+    ('DEMO "a.c" DEMO "a.c"', []),
+    ('--plain "a.c" --header "a.c"', []),
+    ('--plain "helper.c" --header', []),
+    ('--plain "helper.c" --header "helper.h"', [COPY, BUNDLE_STAGED]),
+    ('DEMO "demo.c" --plain "helper.c"', [COPY, PATCH, BUNDLE]),
+])
+def test_failed_stage_preserves_all_source_lists(tmp_path, staging_tools, args, trace):
+    (tmp_path / "stage.bat").write_text(
+        '@echo off\nset "OPT_XTRA=-DKEEP"\nset "EXTRA_SRC=first.c"\nset "PLAIN_SRC=second.c"\n'
+        f'call "%TOOLDIR%\\stage_sources.bat" group {args}\n'
+        'set "RC=%ERRORLEVEL%"\necho after=[%OPT_XTRA%][%EXTRA_SRC%][%PLAIN_SRC%][%STAGED_NAMES%]\n'
+        'exit /b %RC%\n'
+    )
+    result = subprocess.run(
+        [os.environ["COMSPEC"], "/d", "/c", "stage.bat"], cwd=tmp_path,
+        env=dict(os.environ, **staging_tools, OUT=str(tmp_path), STAGED_NAMES='"saved.c"',
+                 FAIL_SCRIPT=trace[-1] if trace else BUNDLE, FAIL_CODE="37"),
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == (37 if trace else 1)
+    assert 'after=[-DKEEP][first.c][second.c]["saved.c"]' in result.stdout
+    log = tmp_path / "trace"
+    assert (log.read_text().splitlines() if log.exists() else []) == trace
 
 
 @pytest.fixture(scope="module")

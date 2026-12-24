@@ -14,7 +14,8 @@
 ::
 ::   tool\stage_sources.bat checks copies, patches and include expansion for
 ::   each amalgamated group. Guard/file pairs supply both OPT_XTRA and
-::   EXTRA_SRC. Tcl failures report the stage, caller, script
+::   EXTRA_SRC. The driver appends PLAIN_SRC after deciding whether to
+::   include the dispatcher. Tcl failures report the stage, caller, script
 ::   and signed exit code before the build stops.
 ::
 ::   Static hooks set STATIC_EXTRA=1 to request the dispatcher and append
@@ -312,6 +313,8 @@ set "API_ARMOR=1"
 set "SYMBOLS=0"
 rem set "WITHOUT_JIMSH=1"
 set "EXTRA_SRC="
+set "PLAIN_SRC="
+set "STAGED_NAMES="
 
 set "OPT_XTRA="
 set OPT_XTRA=%OPT_XTRA% ^
@@ -737,6 +740,9 @@ if not "%SQLITE_EXTRA%"=="1" if defined NEED_DISPATCHER (
 
     set EXTRA_SRC=""%TSRC%\misc_ext_init.c"" %EXTRA_SRC%
 )
+
+rem Plain C files enter the amalgamation without requesting a dispatcher.
+if defined PLAIN_SRC set EXTRA_SRC=%EXTRA_SRC% %PLAIN_SRC%
 
 echo:
 echo %INFO% ~~~~~ %SECTION% ~~~~~
