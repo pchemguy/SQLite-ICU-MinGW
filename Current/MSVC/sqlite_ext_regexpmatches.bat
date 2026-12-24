@@ -69,7 +69,6 @@ endlocal & exit /b 0
 
 set "SECTION=EXTRA_SRC_THIRD"
 
-:: The same pair selects the compiler guard and verifies the staged initializer.
 call "%TOOLDIR%\stage_sources.bat" "%~nx0" REGEXPMATCHES "%CACHEDIR%\SQLiteRegexpMatches\src\regexpmatches.c"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 
