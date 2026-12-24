@@ -16,8 +16,7 @@ STOCK = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="executes Windows CMD and tar")
 COPY = "copy_here.tcl"
 PATCH = "patch_sqlite_misc_autoext.tcl"
-BUNDLE = "bundle_extra_src.tcl"
-BUNDLE_STAGED = "bundle_staged.tcl"
+BUNDLE = "bundle_staged.tcl"
 ADAPT = "patch_sqlite_vec1.tcl"
 STOCK_NAMES = ("compress csv decimal fuzzer noop prefixes regexp remember rot13 "
                "series sha1 shathree sqlar uint uuid").split()
@@ -50,7 +49,7 @@ def staging_tools(tmp_path):
     tools = tmp_path / "staging tools"
     tools.mkdir()
     shutil.copyfile(STOCK / "tool/stage_sources.bat", tools / "stage_sources.bat")
-    for script in (COPY, PATCH, BUNDLE, BUNDLE_STAGED, ADAPT):
+    for script in (COPY, PATCH, BUNDLE, ADAPT):
         (tools / script).write_text("""
 import os
 from pathlib import Path
@@ -131,11 +130,15 @@ def test_stock_stage_real_tools(stage, tmp_path):
     source.mkdir(parents=True)
     target = tmp_path / "target sources"
     target.mkdir()
+    core = target / "os.h"
+    original = b'#include "os_setup.h"\r\n'
+    core.write_bytes(original)
+    (target / "os_setup.h").write_bytes(b"#define HAVE_OS 1\n")
     names = STOCK_NAMES
     for name in names:
         stem = {"rot13": "Rot", "sha1": "Sha"}.get(name, name.title())
         (source / f"{name}.c").write_text(
-            '#include "sqlite3.h"\n'
+            '#include "sqlite3.h"\n#include "os.h"\n'
             f'int sqlite3{stem}Init(sqlite3 *db){{return 0;}}\n'
         )
     for _ in range(2):
@@ -143,7 +146,9 @@ def test_stock_stage_real_tools(stage, tmp_path):
                        TSRC=str(target), ERROR="[ERROR]")
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert (target / "misc_ext_init.c").read_text().count("rc = sqlite3") == len(names)
+        assert core.read_bytes() == original
         for name in names:
+            assert "#define HAVE_OS 1" in (target / f"{name}.c").read_text()
             assert '#include "sqlite3.h"' in (source / f"{name}.c").read_text()
             assert "sqlite public header already supplied" in (target / f"{name}.c").read_text()
 
@@ -371,7 +376,7 @@ def test_stage_pairs_define_the_same_compiler_switches(tmp_path, guards):
     ('DEMO "a.c" DEMO "a.c"', []),
     ('--plain "a.c" --header "a.c"', []),
     ('--plain "helper.c" --header', []),
-    ('--plain "helper.c" --header "helper.h"', [COPY, BUNDLE_STAGED]),
+    ('--plain "helper.c" --header "helper.h"', [COPY, BUNDLE]),
     ('DEMO "demo.c" --plain "helper.c"', [COPY, PATCH, BUNDLE]),
 ])
 def test_failed_stage_preserves_all_source_lists(tmp_path, staging_tools, args, trace):
@@ -452,22 +457,30 @@ def test_fp16_refresh_preserves_other_header_names(tmp_path):
     src = tmp_path / "FP16-master/include"
     dst = tmp_path / "tsrc"
     (src / "fp16").mkdir(parents=True)
-    (dst / "fp16").mkdir(parents=True)
+    dst.mkdir()
     other = tmp_path / "original.h"
     other.write_bytes(b"old")
     for name in ("fp16.h", "fp16/macros.h"):
         (src / name).write_bytes(name.encode("ascii"))
-        os.link(other, dst / name)
     (tmp_path / "extract_archive.bat").write_text("@exit /b 0\n")
     (tmp_path / "headers.bat").write_bytes(
         b"@echo off\r\nsetlocal EnableDelayedExpansion\r\ncall :FP16_EXTRACT\r\n"
         b"exit /b %errorlevel%\r\n" + (STOCK / "sqlite_ext_pblob.bat").read_bytes())
-    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "headers.bat"], cwd=tmp_path,
-                            env=dict(os.environ, THIRDDIR=str(tmp_path), TSRC=str(dst),
-                                     TOOLDIR=str(STOCK / "tool"), CACHEDIR=str(tmp_path),
-                                     TCLSH_CMD=tcl, DIRCMD="/s /l"),
-                            text=True, capture_output=True, timeout=20)
-    assert result.returncode == 0, result
+
+    def install():
+        result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", "headers.bat"], cwd=tmp_path,
+                                env=dict(os.environ, THIRDDIR=str(tmp_path), TSRC=str(dst),
+                                         TOOLDIR=str(STOCK / "tool"), CACHEDIR=str(tmp_path),
+                                         TCLSH_CMD=tcl, DIRCMD="/s /l"),
+                                text=True, capture_output=True, timeout=20)
+        assert result.returncode == 0, result
+
+    install()
+    assert "headers.bat" in (dst / ".extension-owners").read_text()
+    for name in ("fp16.h", "fp16/macros.h"):
+        (dst / name).unlink()
+        os.link(other, dst / name)
+    install()
     assert other.read_bytes() == b"old"
     for name in ("fp16.h", "fp16/macros.h"):
         assert (dst / name).read_bytes() == (src / name).read_bytes()

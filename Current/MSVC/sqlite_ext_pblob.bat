@@ -107,12 +107,10 @@ if not "%EXIT_STATUS%"=="0" goto :FP16_EXTRACT_EXIT
 
 echo %INFO% ========== Copy %NAME% ===========
 
-:: Replace each header or tree via a sibling. Do not write through old
-:: hard links or traverse a destination junction during recursive cleanup.
-pushd "%TSRC%" || exit /b 1
-"%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" "%THIRDDIR%\FP16-master\include\fp16.h" "%THIRDDIR%\FP16-master\include\fp16"
+:: Claim both paths before replacing either. Keep the old tree until the
+:: matching public header is installed. Never copy through a hard link.
+"%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" --header-tree-to "%TSRC%" --owner "%~nx0" "%THIRDDIR%\FP16-master\include\fp16.h" "%THIRDDIR%\FP16-master\include\fp16"
 set "EXIT_STATUS=%ERRORLEVEL%"
-popd
 if not "%EXIT_STATUS%"=="0" (
     echo %ERROR% Copy FP16 failed.
     echo %ERROR% "%~nx0" ran "%TCLSH_CMD%" "%TOOLDIR%\copy_here.tcl" with exit code %EXIT_STATUS%.

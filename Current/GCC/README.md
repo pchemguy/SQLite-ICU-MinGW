@@ -55,7 +55,7 @@ Use `--preset` to select one of the four [build presets](#presets-and-switches).
 | Core | [`sqlite_build.sh`](./sqlite_build.sh) configures and builds SQLite, runs smoke checks, and publishes the package. [`tool/build_root.sh`](./tool/build_root.sh) locks the output directory and checks for conflicting paths before claiming it. |
 | [System dependencies](#system-dependencies) | [`tool/dependencies.sh`](./tool/dependencies.sh) checks for ICU and zlib when required and installs missing packages through APT or DNF. |
 | [Downloads and extraction](#source-cache) | [`tool/sources.sh`](./tool/sources.sh) caches downloads, unpacks ZIP archives, and registers extension sources and Make fragments. |
-| [Source preparation](#source-preparation-and-registration) | [`tool/patch_sqlite_misc_autoext.tcl`](./tool/patch_sqlite_misc_autoext.tcl) adapts initializers and generates the dispatcher. [`tool/bundle_extra_src.tcl`](./tool/bundle_extra_src.tcl) inlines local headers. Both use [`tool/file_utils.tcl`](./tool/file_utils.tcl) for path checks and staged writes. |
+| [Source preparation](#source-preparation-and-registration) | [`tool/patch_sqlite_misc_autoext.tcl`](./tool/patch_sqlite_misc_autoext.tcl) adapts initializers and generates the dispatcher. [`tool/bundle_staged.tcl`](./tool/bundle_staged.tcl) inlines local headers into the selected C sources. Both use [`tool/file_utils.tcl`](./tool/file_utils.tcl) for path checks and staged writes. |
 | [Optional Conda wrapper](#use-the-build-from-conda-python) | [`sqlite_build_conda.sh`](./sqlite_build_conda.sh) runs the native build, installs the shared library in a local Conda prefix, and verifies it from Python. Bootstrap files are in [`tool/conda_env/`](./tool/conda_env/). |
 
 ### Presets and switches
@@ -405,7 +405,9 @@ When restaging is required, the driver clears the readiness stamp and copies the
 
 The driver then selects the Tcl interpreter and runs the registered preparation callbacks. If Vec1 is enabled, `stage_vec1` calls the [Vec1 adapter](#vec1-staging-and-dispatch) to stage its source. When registrations exist, the initializer patcher generates the dispatcher in one pass over guarded and separately compiled sources. Plain-only builds still copy and bundle their inputs, skipping dispatcher generation and guard checks. The driver verifies the [expected guards](#initializer-names-and-collisions) before [bundling local includes](#shared-tcl-file-handling) in any amalgamated sources. It publishes the readiness stamp only after all required steps succeed.
 
-The [PBLOB callback](./sqlite_ext_pblob.sh) unpacks FP16 in a private workspace. It rejects linked destinations for `fp16.h` and the `fp16` directory. It installs the subtree by rename, retaining the old directory for recovery until the new one is in place, then replaces the public header separately. Neither operation writes through a previous header’s hard links. A failure leaves staging eligible for another attempt.
+When PBLOB is enabled, the driver reserves `fp16.h` and the `fp16` directory together and records the hook and archive path in `tsrc/.extension-sources`. A conflicting `add_header` fails in either hook order. The [PBLOB callback](./sqlite_ext_pblob.sh) unpacks FP16 in a private workspace, rejects linked destinations and verifies the reservation again before installation.
+
+The callback replaces both entries by rename, preserving the contents of other hard links. It keeps the previous directory until the public header is in place. If either install fails, it restores the previous directory or removes the newly installed tree on a first attempt. A failed restore reports the backup location. The same configuration can retry without a readiness stamp.
 
 | Order | What determines it | Effect |
 |---|---|---|
@@ -448,7 +450,7 @@ A retry is valid only when the staged path, symbol and guard all match. The patc
 
 ### Shared Tcl file handling
 
-The Vec1 adapter, initializer patcher, and include bundler load [`file_utils.tcl`](./tool/file_utils.tcl) from their own script directory. Keep the four files together. The adapter takes explicit input and output paths. Run the other two tools from `tsrc`. The patcher writes `misc_ext_init.c` in its working directory, and the bundler expects bare target filenames.
+The Vec1 adapter, initializer patcher, and include bundler load [`file_utils.tcl`](./tool/file_utils.tcl) from their own script directory. Keep these scripts and the [staging entry point](./tool/bundle_staged.tcl) together. The adapter takes explicit input and output paths. Run the other two tools from `tsrc`. The patcher writes `misc_ext_init.c` in its working directory, and the bundler expects bare target filenames.
 
 Run the patcher on regular files staged in `tsrc`. Quote an existing filename containing spaces. In filename-only mode, an argument that does not identify an existing file can hold a space-separated list of simple filenames. In paired mode, each filename is literal. For example, `--expect-guards DEMO demo.c` checks that the initializer in `demo.c` requires `SQLITE_ENABLE_DEMO`. Supply the suffix `DEMO` without the prefix. The patcher identifies an input by its staged path, so identical registrations at the same path count as retries.
 
@@ -456,7 +458,7 @@ The patcher rejects an empty input list, missing files, symbolic links in the fi
 
 Before importing earlier registrations, the patcher rejects a linked or nonregular `misc_ext_init.c`. It checks the entire generated dispatcher against its declarations, including the guarded calls and `SQLITE_AUTOEXT_LIST`. It also accepts a file consisting solely of complete untagged guarded declarations. An untagged declaration has no known owner and cannot establish a safe retry. If validation fails, regenerate the dispatcher from the selected sources.
 
-The bundler resolves quoted and angle-bracket includes from `tsrc` at every depth. It checks the whole graph for cycles before changing files. Both graph walks use Tcl arrays to keep deep include chains off Jim’s call stack. Each changed header is rewritten once before its parents, and its contents are inserted at each include site. Bare `sqlite3.h` and `sqlite3ext.h` become comments. Ordinary nonlocal includes remain for the compiler.
+The bundler resolves quoted and angle-bracket includes from `tsrc` at every depth. It checks the whole graph for cycles before changing files. Both graph walks use Tcl arrays to keep deep include chains off Jim’s call stack. The harness expands dependencies in memory and rewrites only the selected C roots. Declared headers, SQLite headers and other hooks’ files keep their original bytes. Calling `bundle_extra_src.tcl` directly with bare filenames retains its standalone behavior of rewriting changed dependencies before their parents. Bare `sqlite3.h` and `sqlite3ext.h` become comments. Ordinary nonlocal includes remain for the compiler.
 
 An embedded header with `#pragma once` gets a guard derived from its normalized path relative to `tsrc`. The definition appears at the pragma site. If the first include is inside `#if 0`, the next active include still supplies the definition. Independent source groups use the same guard for the same header. The header itself retains its pragma, and conventional include guards remain intact.
 
@@ -568,7 +570,7 @@ add_header "$base/src/constants.inc"
 hook_defines+=(-DHELPER_TEST)
 ```
 
-Use the staged basenames in literal quoted or angle-bracket includes, even when the inputs live in a subdirectory. The driver copies all inputs before bundling. [The header check](./tool/bundle_staged.tcl) verifies that every declared header is reachable from an amalgamated C root. Keep compiler-supplied headers undeclared. A header does not need a separate entry in `hook_inputs`.
+Use the staged basenames in literal quoted or angle-bracket includes, even when the inputs live in a subdirectory. The driver copies all inputs before bundling. [The header check](./tool/bundle_staged.tcl) verifies that every declared header is reachable from an amalgamated C root before the bundler writes any source. Keep compiler-supplied headers undeclared. A header does not need a separate entry in `hook_inputs`.
 
 With only this hook, `EXTRA_SRC` is `tsrc/helper.c`. No guard, dispatcher or inventory entry is generated. For a mixed group, add `add_source "$base/src/demo.c" DEMO` to the example. The final order is `tsrc/misc_ext_init.c`, `tsrc/demo.c`, `tsrc/helper.c`, even when `helper.c` was declared first. Include a declaration in `demo.c` before calling a function defined later in `helper.c`.
 
@@ -672,7 +674,7 @@ pytest -q -rs test_harness.py -k "static_rules or file_helpers or vec1_symlink o
 
 The static hook tests check argument boundaries and fragment order. They load `vec1.mk` into a small GNU Make fixture to check the prerequisites and link inputs of each target, including the order of objects supplied by two hooks. They also verify that the link settings stay local to the target.
 
-The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, linked FP16 destinations, warm reuse, SQLite-owned names, shared headers, cycle detection before rewriting, and dispatcher generation. The `#pragma once` cases compile the expanded C with GCC, including an inactive first include and two independent roots. The dispatcher checks cover definition matching, multiline comments in macros, wrapper arguments, packed filename lists, reserved paths, failed retries, missing or exchanged guards and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
+The remaining checks cover parity with MSVC, source aliases, interrupted writes, occupied temporary names, FP16 collisions in both hook orders, linked destinations, rollback and retry, warm reuse, SQLite-owned names, preservation of shared headers, cycle detection before rewriting, and dispatcher generation. The `#pragma once` cases compile the expanded C with GCC, including an inactive first include and two independent roots. The dispatcher checks cover definition matching, multiline comments in macros, wrapper arguments, packed filename lists, reserved paths, failed retries, missing or exchanged guards and conflicts within and across invocations. The alias, staging, and dispatcher tests look for `tclsh` or `jimsh` on `PATH`. The parity test requires the sibling MSVC tree. Use `-rs` to see why a test skipped.
 
 #### Helper and native preset tests
 

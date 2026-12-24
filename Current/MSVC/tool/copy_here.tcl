@@ -10,8 +10,11 @@
 # before installation. Stop on the first failure. Earlier successful copies
 # remain in place.
 #
-# Without --files-to, copy into the current directory. The PBLOB hook uses
-# this mode for fp16.h and its companion tree. Each argument may be:
+# --header-tree-to reserves a public header and its companion directory as
+# one input. Stage both before installing either. A failed header install
+# restores the prior directory, leaving the claim in place for a retry.
+#
+# Without a destination option, copy into the current directory. Arguments may be:
 #   * a literal file path
 #   * a literal directory path
 #   * a glob pattern matching files and/or directories
@@ -29,6 +32,7 @@
 #
 # Usage:
 #   jimsh0 copy_here.tcl --files-to DIR ?--owner NAME? FILE ?FILE ...?
+#   jimsh0 copy_here.tcl --header-tree-to DIR --owner NAME HEADER TREE
 #   tclsh copy_here.tcl PATH_OR_GLOB ?PATH_OR_GLOB ...?
 #
 # Examples:
@@ -41,6 +45,7 @@ source [file join [file dirname [string map {\\ /} [info script]]] file_utils.tc
 
 proc usage {{channel stdout}} {
     puts $channel "Usage: jimsh0 copy_here.tcl --files-to DIR ?--owner NAME? FILE ?FILE ...?"
+    puts $channel "Usage: jimsh0 copy_here.tcl --header-tree-to DIR --owner NAME HEADER TREE"
     puts $channel "Usage: tclsh copy_here.tcl PATH_OR_GLOB ?PATH_OR_GLOB ...?"
     puts $channel ""
     puts $channel "Use --files-to for literal files and an existing destination directory."
@@ -116,9 +121,17 @@ proc checkOldTree {root} {
     }
 }
 
-# Keep old and new trees separate. Never remove the backup after a failed
-# restore. Only remove the staging directory when it is empty.
-proc copyOne {matchedPath destinationDir {filesOnly 0}} {
+# Keep the old entry for rollback until the entire install succeeds.
+proc swapEntry {new destination old} {
+    if {[file exists $destination] || ![catch {file lstat $destination stat}]} {
+        file rename $destination $old
+        finish_install $new $destination $old
+    } else {
+        file rename $new $destination
+    }
+}
+
+proc copyOne {matchedPath destinationDir {filesOnly 0} {header ""}} {
     global seen
     msvc_require_plain_path $matchedPath
     set source [file normalize $matchedPath]
@@ -147,19 +160,32 @@ proc copyOne {matchedPath destinationDir {filesOnly 0}} {
         file mkdir $stage
         set new [file join $stage new]
         set old [file join $stage old]
+        set newHeader [file join $stage new-header]
+        set oldHeader [file join $stage old-header]
         try {
             copyTree $source $new
-            if {[file exists $destination] || ![catch {file lstat $destination stat}]} {
-                file rename $destination $old
-                finish_install $new $destination $old
-                if {[catch {file delete -force $old} message]} {
-                    error "installed $destination but could not finish backup cleanup at $old: $message"
+            if {$header ne ""} {
+                set public [file join $destinationDir [file tail $header]]
+                copyFile $header $newHeader
+            }
+            swapEntry $new $destination $old
+            if {$header ne "" && [catch {swapEntry $newHeader $public $oldHeader} message]} {
+                if {[catch {
+                    file rename $destination $new
+                    if {[file exists $old]} { file rename $old $destination }
+                } restoreError]} {
+                    error "$message (tree rollback failed: $restoreError, inspect $stage)"
                 }
-            } else {
-                file rename $new $destination
+                error $message
+            }
+            foreach backup [list $oldHeader $old] {
+                if {[catch {file delete -force $backup} message]} {
+                    error "installed $destination but could not finish backup cleanup at $backup: $message"
+                }
             }
         } finally {
             catch {file delete -force $new}
+            catch {file delete $newHeader}
             catch {file delete $stage}
         }
     } finally {
@@ -213,7 +239,7 @@ if {[lindex $argv 0] eq "--files-to"} {
 }
 
 # Jim's Tcl implementations of glob and file delete -force both call readdir.
-# Replace it only in this standalone process, after the literal-file fast path.
+# Replace it only for directory operations, after the literal-file fast path.
 # Never follow a reparse point while copying or removing a directory tree.
 if {[msvc_bootstrap_jim]} {
     proc readdir {dir} {
@@ -224,6 +250,31 @@ if {[msvc_bootstrap_jim]} {
         }
         return $names
     }
+}
+
+if {[lindex $argv 0] eq "--header-tree-to"} {
+    if {[llength $argv] != 6 || [lindex $argv 2] ne "--owner"} { usage stderr; exit 2 }
+    lassign $argv mode dest option owner header tree
+    foreach name {dest header tree} {
+        set $name [string map {\\ /} [set $name]]
+    }
+    if {$dest eq "."} { set dest [pwd] }
+    if {![plain_entry_exists $dest 1]} { error "missing destination: $dest" }
+    if {![plain_entry_exists $header]} { error "missing public header: $header" }
+    if {![plain_entry_exists $tree 1]} { error "missing include directory: $tree" }
+    set destinationDir [file normalize $dest]
+    set header [file normalize $header]
+    set tree [file normalize $tree]
+    if {[path_compare_form [file tail $header]] eq [path_compare_form [file tail $tree]]} {
+        error "header and tree require distinct basenames"
+    }
+    if {[path_is_within $tree $destinationDir] || [path_is_within $destinationDir $tree] ||
+        [path_is_within $destinationDir $header]} {
+        error "source and destination overlap"
+    }
+    claim_staged_sources $destinationDir $owner [list $header] $tree
+    copyOne $tree $destinationDir 0 $header
+    exit 0
 }
 
 set destinationDir [file normalize .]

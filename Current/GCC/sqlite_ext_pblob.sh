@@ -1,20 +1,26 @@
-# Install a fresh directory by rename. Keep the previous tree beside the
-# destination until installation succeeds. Never copy through header links.
-install_fp16_tree() {
+# Install the directory first. Keep its old contents until the public header
+# has also been replaced by rename. Never write through a previous hard link.
+install_fp16_headers() {
     local incoming=$1 dest=$tsrc/fp16 backup
-    if [[ ! -e $dest ]]; then
-        mv -T -- "$incoming" "$dest"
-        return
-    fi
+    require_extension_claim
     backup=$(mktemp -d -- "$tsrc/.fp16.XXXXXXXX")
-    mv -T -- "$dest" "$backup/previous"
-    if ! mv -T -- "$incoming" "$dest"; then
+    if [[ -d $dest ]]; then
+        mv -T -- "$dest" "$backup/previous"
+    fi
+    if mv -T -- "$incoming/fp16" "$dest"; then
+        if mv -fT -- "$incoming/fp16.h" "$tsrc/fp16.h"; then
+            rm -rf -- "${backup:?}"
+            return
+        fi
+        mv -T -- "$dest" "$incoming/fp16" ||
+            die "Cannot roll back FP16 headers. Inspect $dest and $backup"
+    fi
+    if [[ -d $backup/previous ]]; then
         mv -T -- "$backup/previous" "$dest" ||
             die "Cannot restore FP16 headers. Previous tree retained at $backup/previous"
-        rmdir -- "$backup"
-        die "Cannot install FP16 headers: $dest"
     fi
-    rm -rf -- "${backup:?}"
+    rmdir -- "$backup"
+    die "Cannot install FP16 headers under $tsrc"
 }
 
 # The archive is unpacked in the run's private workspace. Move only the
@@ -32,8 +38,7 @@ stage_fp16_headers() {
     local invalid
     invalid=$(find "$headers/include/fp16" ! -type f ! -type d -print -quit)
     [[ -z $invalid ]] || die "Unexpected FP16 entry: $invalid"
-    install_fp16_tree "$headers/include/fp16"
-    mv -fT -- "$headers/include/fp16.h" "$tsrc/fp16.h"
+    install_fp16_headers "$headers/include"
 }
 
 : "${SQLITE_ENABLE_PBLOB=1}"
@@ -45,6 +50,7 @@ if (( SQLITE_ENABLE_PBLOB )); then
     register_download https://github.com/Maratyszcza/FP16/archive/refs/heads/master.zip "$fp16"
     header_archives+=("$fp16")
     # Reserve both destinations before any hook can copy into tsrc.
+    record_input fp16 "$fp16"
     dependency_names+=(fp16.h fp16)
     dependency_files+=(fp16.h fp16/fp16.h fp16/bitcasts.h fp16/macros.h)
     prepare_steps+=(stage_fp16_headers)

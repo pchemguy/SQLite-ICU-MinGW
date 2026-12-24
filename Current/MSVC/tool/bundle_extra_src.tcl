@@ -26,6 +26,8 @@
 # The script then patches changed files in place, dependencies first,
 # including headers discovered below tsrc. It preserves bytes outside each
 # replacement, including mixed line endings.
+# The harness calls bundle_staged.tcl to validate declared headers and write
+# only the C roots. Keep all other expanded bodies in memory in this mode.
 #
 # The adjacent file_utils.tcl provides normalized paths, exclusive staging
 # and rollback for Windows Jim. A fresh destination needs no backup.
@@ -48,10 +50,17 @@ Tracing goes to stderr by default. Set BUNDLE_EXTRA_SRC_TRACE=0 to disable it.
 Patched filenames and the final counts go to stdout.
 }]
 
-set targets {}
-
-for {set i 0} {$i < [llength $argv]} {incr i} {
-  lappend targets [lindex $argv $i]
+set staged [expr {[lindex $argv 0] eq "--staged"}]
+set targets $argv
+set declaredHeaders {}
+if {$staged} {
+  set targets [lrange $argv 1 end]
+  set separator [lsearch -exact $targets --headers]
+  if {$separator >= 0} {
+    set declaredHeaders [lrange $targets [expr {$separator + 1}] end]
+    set targets [lrange $targets 0 [expr {$separator - 1}]]
+    if {![llength $declaredHeaders]} { error "expected staged include names after --headers" }
+  }
 }
 
 if {[llength $targets] == 0} {
@@ -116,7 +125,7 @@ proc graph_path {path} {
 
 # Validate one top-level target and return its normalized absolute path.
 proc resolve_target {name} {
-  global srcdir
+  global srcdir staged
 
   if {[regexp {[/\\]|^[~]|^[A-Za-z]:} $name]} {
     error "target must be a file name only, without a directory: $name"
@@ -129,7 +138,11 @@ proc resolve_target {name} {
   if {![file isfile $path]} {
     error "target does not exist or is not a regular file: $path"
   }
-  msvc_require_plain_path $path
+  if {$staged} {
+    plain_file_exists $path
+  } else {
+    msvc_require_plain_path $path
+  }
   set path [normalize_existing $path]
   if {![path_is_within $srcdir $path]} {
     error "target escapes source directory: $name"
@@ -279,7 +292,7 @@ proc read_directive {line blockVar} {
 
 # Record one file's direct dependencies and the spans of directives to edit.
 proc scan_file {filename} {
-  global includes edits embedded
+  global includes edits once uses
 
   trace_file scan $filename
   set raw [read_binary_file $filename]
@@ -317,13 +330,14 @@ proc scan_file {filename} {
     set child ""
     if {$kind eq "once"} {
       # Only the embedded view needs the generated guard.
-      set embedded($filename) ""
+      set once($filename) 1
     } elseif {[is_sqlite_public_header $name]} {
       set kind public
     } else {
       set child [resolve_include $name [source_name $filename] $lineNumber]
       if {$child eq ""} { continue }
       lappend includes($filename) $child
+      incr uses($child)
     }
     # Leave the directive's final physical terminator in the original text.
     set stop [expr {$offset - [string length $eol]}]
@@ -406,7 +420,7 @@ proc once_guard {filename} {
 # Copy untouched spans verbatim. New lines inside an insertion use the
 # terminator of the directive they replace, including in mixed-ending files.
 proc expanded_file_data {filename original forEmbedding} {
-  global edits embedded
+  global edits embedded once
   set result ""
   set offset 0
   foreach edit $edits($filename) {
@@ -420,16 +434,16 @@ proc expanded_file_data {filename original forEmbedding} {
         append result [section_comment "Begin file $name"] $eol
         if {[info exists embedded($child)]} {
           set body $embedded($child)
-          append result "#ifndef [once_guard $child]" $eol
         } else {
           set body [read_binary_file $child]
         }
+        if {[info exists once($child)]} { append result "#ifndef [once_guard $child]" $eol }
         if {$body ne ""} {
           set content [join [physical_lines $body] $eol]
           append result $content $eol
           if {[string index $content end] eq "\\"} { append result $eol }
         }
-        if {[info exists embedded($child)]} { append result "#endif" $eol }
+        if {[info exists once($child)]} { append result "#endif" $eol }
         append result [section_comment "End of $name"]
       }
     }
@@ -441,14 +455,16 @@ proc expanded_file_data {filename original forEmbedding} {
   return $result
 }
 
-# Write and close the staged file before replacing the original.
-proc rewrite_file {filename} {
-  global edits embedded
+# Embedded headers may need further expansion without permission to
+# replace them. Only a real #pragma once introduces an include guard.
+proc expand_file {filename writable} {
+  global edits embedded once
   if {![llength $edits($filename)]} { return 0 }
   trace_file expand $filename
   set original [read_binary_file $filename]
-  if {[info exists embedded($filename)]} {
+  if {!$writable || [info exists once($filename)]} {
     set embedded($filename) [expanded_file_data $filename $original 1]
+    if {!$writable} { return 0 }
   }
   set expanded [expanded_file_data $filename $original 0]
   if {$expanded eq $original} {
@@ -468,12 +484,17 @@ proc rewrite_file {filename} {
 
 array set edits {}
 array set embedded {}
+array set once {}
+array set uses {}
 array set spelling {}
 array set includes {}
 set roots {}
 
 # Phase 1: validate targets and scan the complete graph without changing files.
 foreach target $targets {
+  if {$staged && [string tolower [file extension $target]] ne ".c"} {
+    error "expected a staged C root: $target"
+  }
   set path [resolve_target $target]
   if {[lsearch -exact $roots $path] < 0} {
     lappend roots $path
@@ -484,12 +505,28 @@ scan_graph $roots
 # Phase 2: produce a dependency-first order and reject cycles before writing.
 set order [dependency_order $roots]
 
-# Phase 3: patch every discovered source in place, leaves before parents.
+# A same-named file in a subdirectory cannot satisfy a declaration in tsrc.
+foreach header $declaredHeaders {
+  set path [graph_path [file join $srcdir $header]]
+  if {![info exists includes($path)]} {
+    error "$header: declared header was not bundled. Include it by basename from a C source or a reachable header in this group."
+  }
+}
+
+# Phase 3: expand leaves before parents. Discovery alone never grants
+# write permission in harness mode, even for a declared header.
 set changed 0
 foreach filename $order {
-  if {[rewrite_file $filename]} {
+  set writable [expr {!$staged || [lsearch -exact $roots $filename] >= 0}]
+  if {[expand_file $filename $writable]} {
     incr changed
     puts "patched [source_name $filename]"
+  }
+  # Release a shared body after its last parent, even for deep include chains.
+  foreach child $includes($filename) {
+    if {[incr uses($child) -1] == 0 && [info exists embedded($child)]} {
+      unset embedded($child)
+    }
   }
 }
 

@@ -170,9 +170,10 @@ proc msvc_require_plain_path {path} {
   }
 }
 
-# Return false only for a missing name. Jim's stat can follow even the final
-# symlink, and stat alone cannot distinguish a dangling link from absence.
-proc plain_file_exists {path} {
+# Check a regular file or a directory. Return false only for a missing name.
+# Jim's stat can follow the final symlink and cannot distinguish a dangling
+# link from absence.
+proc plain_entry_exists {path {directory 0}} {
   set parent [file dirname $path]
   set leaf [file tail $path]
   if {![file exists $path]} {
@@ -200,17 +201,27 @@ proc plain_file_exists {path} {
     set entry [path_compare_form [file join [file normalize $parent] $leaf]]
     if {[file type $path] eq "link" ||
         $entry ne [path_compare_form [normalize_existing $path]]} {
+      if {$directory} { error "$path: symbolic link instead of a directory" }
       error "$path: symbolic link instead of a regular file"
     }
   }
-  if {![file isfile $path]} { error "$path: expected a regular file" }
+  if {$directory} {
+    if {![file isdirectory $path]} { error "$path: expected a directory" }
+  } elseif {![file isfile $path]} {
+    error "$path: expected a regular file"
+  }
   return 1
+}
+
+proc plain_file_exists {path} {
+  return [plain_entry_exists $path]
 }
 
 # A fresh .target_source tree contains SQLite-owned files only. Claim the
 # entire group before copying. A retry must name the same hook and source.
-# Store data as a Tcl dictionary, never as an executable script.
-proc claim_staged_sources {dir owner inputs} {
+# A header and companion tree share a single claim, distinct from a loose
+# file even for the same caller. Store a Tcl dictionary, never a script.
+proc claim_staged_sources {dir owner inputs {tree ""}} {
   set record [file join $dir .extension-owners]
   set owners {}
   if {[plain_file_exists $record]} {
@@ -218,20 +229,32 @@ proc claim_staged_sources {dir owner inputs} {
     try { set owners [read $fp] } finally { close $fp }
     dict size $owners
   }
+  if {$tree ne ""} {
+    set pair [list [path_compare_form $owner] header-tree]
+    lappend inputs $tree
+    foreach path $inputs { lappend pair [path_compare_form [file normalize $path]] }
+  }
   set changed 0
   foreach source $inputs {
     set name [file tail $source]
     set key [path_compare_form $name]
-    set identity [list [path_compare_form $owner] [path_compare_form [file normalize $source]]]
+    if {$tree ne ""} {
+      set identity $pair
+    } else {
+      set identity [list [path_compare_form $owner] [path_compare_form [file normalize $source]]]
+    }
     set dest [file join $dir $name]
     if {$key in {misc_ext_init.c .extension-owners}} { error "$name: reserved staged name" }
     if {[dict exists $owners $key]} {
       if {[dict get $owners $key] ne $identity} { error "$name: conflicting staged source owner" }
-      if {[file exists $dest]} { plain_file_exists $dest }
     } else {
       if {[file exists $dest]} { error "$name: staged name already owned by SQLite" }
       dict set owners $key $identity
       set changed 1
+    }
+    # The tree swap must distinguish a missing name from a dangling link.
+    if {$tree ne "" || [file exists $dest]} {
+      plain_entry_exists $dest [expr {$source eq $tree}]
     }
   }
   if {$changed} {
