@@ -6,7 +6,7 @@ This project provides a customizable SQLite build harness for Linux. [sqlite_bui
 
 - **[Extended SQLite configuration](#presets-and-switches).** All presets include FTS5 full-text search, STAT4 query planner statistics, session support, and resumable bulk updates. The default configuration also enables ICU-based Unicode processing.
 - **[Stock extension integration](#project-and-stock-extension-checks).** The harness incorporates 15 modules from SQLite’s `ext/misc` directory directly into the amalgamation (`sqlite3.c`). They include CSV, decimal arithmetic, regular expressions, and `generate_series`.
-- **[Custom extension integration](#project-extension-hooks).** Four project hooks integrate ICUex, InfoSchema, PBLOB, and RegexpMatches into the amalgamation using the same source preparation and registration machinery. A fifth hook handles SQLite’s Vec1 extension separately.
+- **[Custom extension integration](#project-extension-hooks).** Four project hooks integrate ICUex, InfoSchema, PBLOB, and RegexpMatches into the amalgamation using the same source preparation and registration machinery. A fifth hook handles SQLite’s Vec1 extension separately. [Plain C hooks](#add-plain-c-and-local-headers) can also add a C API without registering a SQLite extension.
 - **[Automatic extension initialization](#source-preparation-and-registration).** The harness adapts loadable extension entry points where necessary and generates a common dispatcher that initializes the selected extensions on every new database connection. Applications require no separate extension shared objects or explicit loading calls.
 - **[Built-in vector search](#static-vec1-integration).** SQLite’s Vec1 extension is compiled separately and linked statically into the SQLite targets. On x86 and x86-64, the default build includes both scalar and AVX2 implementations, with runtime selection based on processor capabilities. Other targets default to scalar compilation.
 
@@ -74,6 +74,7 @@ Use `--preset` to select one of the four [build presets](#presets-and-switches).
 | `USE_ICU` | Enable upstream SQLite ICU functions and ICU collations. |
 | `SQLITE_EXTRA` | Integrate the 15 `ext/misc` modules. The compression and SQL archive modules require zlib. |
 | `USE_EXTRAS` | Run the project hooks. Setting it to `0` skips all project downloads without disabling `ext/misc` modules. |
+| `SQLITE_ENABLE_ENVIRON` | Enable [InfoSchema’s environment and binary path features](#project-extension-hooks). Defaults to `0` even in `full`. Only the enabled InfoSchema hook reads this switch. |
 
 `bare` selects dependencies and extensions. It does not reset SQLite to upstream compile defaults. All presets enable session support, FTS3/4/5, RTree, GeoPoly, column metadata, DBPAGE, DBSTAT, and carray. The [base compile flags](./sqlite_build.sh) also enable RBU, API armor, and STAT4, disable double-quoted string literals (`SQLITE_DQS=0`), and enable foreign keys by default.
 
@@ -94,6 +95,17 @@ Each shipped project hook defaults on when `USE_EXTRAS=1`. Set its individual sw
 | [PBLOB](https://github.com/pchemguy/SQLitePackedBlob) | `SQLITE_ENABLE_PBLOB` via [`sqlite_ext_pblob.sh`](sqlite_ext_pblob.sh) | `pblob.c` with FP16 headers, amalgamated | SQLite’s private JSON code and FP16 headers staged into `tsrc`. No FP16 library. |
 | [RegexpMatches](https://github.com/pchemguy/SQLiteRegexpMatches) | `SQLITE_ENABLE_REGEXPMATCHES` via [`sqlite_ext_regexpmatches.sh`](sqlite_ext_regexpmatches.sh) | `regexpmatches.c`, amalgamated | SQLite’s private JSON code and stock `regexp.c` (`SQLITE_EXTRA=1`), earlier in the amalgamation. |
 | [Vec1](https://sqlite.org/vec1.html) | `SQLITE_ENABLE_VEC1` via [`sqlite_ext_vec1.sh`](sqlite_ext_vec1.sh). If [`VEC1_AVX2`](#choose-a-vec1-mode) is undefined, the hook automatically sets it to `1` for x86 and x86-64 targets and `0` otherwise. | SQLite’s `ext/vec1/vec1.c`, [separate objects](#static-vec1-integration) | SQLite source ZIP containing Vec1. |
+
+> [!WARNING]
+> With `SQLITE_ENABLE_ENVIRON=1`, InfoSchema registers `infoschema_environ` as an innocuous virtual table. Stored views and triggers can read process environment variables even when `trusted_schema=OFF`. Those variables can contain credentials. Enable this feature only for workloads where that access is appropriate.
+
+To enable both features explicitly and verify them without printing environment values, run the following commands. The query returns `1|1`. With the switch off, both interfaces are absent. The switch adds a compile definition to InfoSchema and leaves the dispatcher and extension inventory unchanged.
+
+```bash
+SQLITE_ENABLE_ENVIRON=1 ./sqlite_build.sh --preset full
+./out/bin/sqlite3 -batch -init /dev/null :memory: \
+    "SELECT EXISTS(SELECT 1 FROM pragma_module_list WHERE name='infoschema_environ'), length(infoschema_sqlite_path())>0"
+```
 
 See [project and stock extension checks](#project-and-stock-extension-checks) for the interfaces. Use separate output roots to keep variants available at the same time.
 
@@ -346,7 +358,7 @@ The [source helpers](./tool/sources.sh) reuse a nonempty regular file in `out/ca
 | Project C sources | `<repository>/src/<name>.c` | Selected extension repositories’ `main` branches |
 | FP16 headers | `fp16_master.zip` | FP16’s `master` branch, when required by a hook |
 
-To refresh an input, move its cached file aside and rebuild. The manifest in `out/build/build-inputs.txt` records the inputs used. It provides neither a trusted upstream checksum nor a version pin. To reproduce a configuration, retain the input files and manifest together with the toolchain and dependency versions.
+To refresh an input, move its cached file aside and rebuild. The manifest in `out/build/build-inputs.txt` records input roles, owners, ordered source paths, compiler definitions and digests of registered source files and local headers. A change confined to one header or a hook definition triggers reconfiguration. It provides neither a trusted upstream checksum nor a version pin. To reproduce a configuration, retain the input files and manifest together with the toolchain and dependency versions.
 
 ### Recover or switch builds
 
@@ -356,7 +368,7 @@ The [build-root helper](./tool/build_root.sh) locks the output root so only one 
 |---|---|
 | A recorded input changes | A different SQLite ZIP digest triggers re-extraction. The driver compares the new [manifest](#source-cache) with `build/build-inputs.txt`. If the recorded sources, hooks, flags, compiler, or dependency information differ, it recreates the build directory and runs configure. |
 | Source preparation fails | The driver clears `tsrc/.extensions-ready` before copying inputs. It removes the old `misc_ext_init.c` before generating a new dispatcher. Individual [Tcl writes](#shared-tcl-file-handling) protect files still present when the write starts. The working tree can be incomplete. Fix the cause and rerun the same build. |
-| Staged sources are missing or out of date | The driver restages selected extensions if the `tsrc/.extensions-ready` stamp is missing, `.target_source` is newer than the stamp, or a file listed in `extra_src` or `separate_names` is missing or empty. On a cache hit, it validates the [staged paths](#source-preparation-and-registration) before reusing the sources and skipping the callbacks. See [Adding a hook](#adding-a-hook) for tracking local headers and other inputs. |
+| Staged sources are missing or out of date | The driver restages selected extensions if the `tsrc/.extensions-ready` stamp is missing, `.target_source` is newer than the stamp, or an amalgamated or static input, declared header, required FP16 header or selected dispatcher is missing or empty. On a cache hit, it validates the [staged paths](#source-preparation-and-registration) before reusing the sources and skipping the callbacks. See [Adding a hook](#adding-a-hook) for tracking local headers and other inputs. |
 | A staged path or ownership check fails | Inspect the named entry and `tsrc/.extension-sources`. Correct the hook or select a fresh, dedicated `OUT_DIR`. SQLite recreates the target tree when its `.target_source` rule runs. Never edit the ownership record to authorize overwriting an existing source. |
 | Compilation, packaging, or a smoke check fails before publication | The previous `package` generation stays selected. Successful [publication](#build-workflow) prunes older generations. [Copy the distribution](#local-outputs) before rebuilding if you need it later. |
 | Conda verification fails after publication | The wrapper restores the previous Conda library. The native package still points to the new build. See [Conda installation](#use-the-build-from-conda-python). |
@@ -375,7 +387,7 @@ The stages below follow the `main` function in [sqlite_build.sh](./sqlite_build.
 | 2. [Extension registration](#project-extension-hooks) | `collect_extensions` registers selected `ext/misc` modules first. Each project hook checks its switch before registering sources, macros, optional callbacks, and smoke queries. [Static hooks](#static-extension-hooks) also select objects and register Make fragments and arguments. The driver validates basenames and guards before downloads. |
 | 3. [Dependencies](#system-dependencies) and [sources](#source-cache) | `ensure_dependencies` checks the required development packages. The driver reuses the cached SQLite ZIP or downloads it from `https://sqlite.org/src/zip/sqlite.zip`. It extracts SQLite if needed, then fetches the files queued by the hooks. |
 | 4. Build configuration | The driver sets the compiler options, finalizes the extension list, and records the build inputs. `configure_sqlite_if_needed` runs configure for a new build or when [recorded inputs change](#recover-or-switch-builds). |
-| 5. [Source preparation](#source-preparation-and-registration) | `prepare_target_sources` runs `make .target_source`. When the selected extensions need staging, the driver runs the registered callbacks, generates the per-connection dispatcher, and expands local `#include` directives in any amalgamated extensions. |
+| 5. [Source preparation](#source-preparation-and-registration) | `prepare_target_sources` runs `make .target_source`. When the selected extensions need staging, the driver copies inputs, runs the registered callbacks, generates a dispatcher for registered extensions and expands local `#include` directives in guarded and plain C sources. |
 | 6. [Compilation and linkage](#gnu-make-and-linkage) | `compile_sqlite` passes `EXTRA_SRC` and the registered fragments to GNU Make. Each fragment adds object prerequisites and link inputs to the static archive, shared library, and CLI. The [Vec1 fragment](#vec1-compilation-rules) defines three object recipes and builds only the selected objects. |
 | 7. [Verification and publication](#verification) | `stage_package` assembles the distribution. If `verify_package` succeeds, `publish_package` makes the new build available under the output root. |
 
@@ -383,21 +395,21 @@ The driver stages the CLI, libraries, headers, and pkg-config file in a private 
 
 ### Source preparation and registration
 
-On every build, the driver checks that the staging root is not a symbolic link before running `make .target_source`. If no extensions are selected, source preparation ends here.
+On every build, the driver checks that the staging root is not a symbolic link before running `make .target_source`. If no guarded, static or plain sources are selected, source preparation ends here.
 
-In a freshly generated target tree, SQLite owns the existing names. The harness reserves the selected basenames and guard suffixes in `tsrc/.extension-sources` before the first copy. Retries must match the record. This lets an interrupted stage resume without treating a core file as an extension.
+In a freshly generated target tree, SQLite owns the existing names. The harness reserves the selected basenames, roles, owners, original input paths and guard suffixes in `tsrc/.extension-sources` before the first copy. Retries must match the record. This lets an interrupted stage resume without treating a core file as an extension.
 
-The driver checks the [readiness stamp and staged files](#recover-or-switch-builds) to determine whether the selected extensions need staging. On a cache hit, the driver checks that the dispatcher and all registered sources are regular files, each with its own inode. It reuses them without running preparation callbacks or Tcl tools.
+The driver checks the [readiness stamp and staged files](#recover-or-switch-builds) to determine whether the selected extensions need staging. On a cache hit, the driver checks that all selected sources, declared headers and any required dispatcher are regular files with private inodes. It reuses them without running preparation callbacks or Tcl tools.
 
 When restaging is required, the driver clears the readiness stamp and copies the amalgamated inputs to a fresh directory under `tsrc`. It moves each file into place only after all copies succeed. Replacing a file this way preserves the contents of any other hard links to the old inode. Static callbacks may write in place, so their destinations must already be private if present. The driver checks for source links and dispatcher aliases before copying and again after callbacks.
 
-The driver then selects the Tcl interpreter and runs the registered preparation callbacks. If Vec1 is enabled, `stage_vec1` calls the [Vec1 adapter](#vec1-staging-and-dispatch) to stage its source. The initializer patcher generates the dispatcher in one pass over both amalgamated and separately compiled sources. The driver verifies the [expected guards](#initializer-names-and-collisions) before [bundling local includes](#shared-tcl-file-handling) in any amalgamated sources. It publishes the readiness stamp only after all required steps succeed.
+The driver then selects the Tcl interpreter and runs the registered preparation callbacks. If Vec1 is enabled, `stage_vec1` calls the [Vec1 adapter](#vec1-staging-and-dispatch) to stage its source. When registrations exist, the initializer patcher generates the dispatcher in one pass over guarded and separately compiled sources. Plain-only builds still copy and bundle their inputs, skipping dispatcher generation and guard checks. The driver verifies the [expected guards](#initializer-names-and-collisions) before [bundling local includes](#shared-tcl-file-handling) in any amalgamated sources. It publishes the readiness stamp only after all required steps succeed.
 
 The [PBLOB callback](./sqlite_ext_pblob.sh) unpacks FP16 in a private workspace. It rejects linked destinations for `fp16.h` and the `fp16` directory. It installs the subtree by rename, retaining the old directory for recovery until the new one is in place, then replaces the public header separately. Neither operation writes through a previous header’s hard links. A failure leaves staging eligible for another attempt.
 
 | Order | What determines it | Effect |
 |---|---|---|
-| Source order in `sqlite3.c` | For builds with extensions, `EXTRA_SRC` lists `ext/misc` sources, `tsrc/misc_ext_init.c`, then amalgamated project sources. | The dispatcher comes first when `ext/misc` modules are disabled. Later sources can use its definitions. Separate implementations stay outside `EXTRA_SRC`. |
+| Source order in `sqlite3.c` | `EXTRA_SRC` lists `ext/misc` sources, then `tsrc/misc_ext_init.c` when needed, guarded project sources and finally plain C sources. | Plain C alone needs no dispatcher. Local headers and separate implementations stay outside `EXTRA_SRC`. |
 | Object order at link time | The [Make fragments](#gnu-make-and-linkage) append objects in hook registration order. | Each hook controls the order of its own objects. |
 | Initialization order on each connection | The patcher sorts by initializer stem (`Alpha` in `sqlite3AlphaInit`). | `SQLITE_EXTRA_AUTOEXT=sqlite3ExtraAutoExtInit` makes SQLite call the dispatcher, which runs enabled initializers in that order and stops at the first error. Hook filenames do not determine this order. |
 
@@ -468,15 +480,17 @@ A static hook selects separately compiled objects for the SQLite archive, shared
 
 The [registration helper](./tool/sources.sh) preserves hook order and argument boundaries. Quote each assignment so the shell passes a list such as `"ALPHA_OBJS=alpha.o extra.o"` as one argument. The driver records the ordered arguments and the fragment digests in `build-inputs.txt`. Changing the selection or a registered fragment triggers [reconfiguration](#recover-or-switch-builds).
 
-A nonempty `macros` array tells the driver to include the dispatcher. If static hooks are enabled and no `ext/misc` modules or amalgamated project sources are selected, `EXTRA_SRC` contains only `tsrc/misc_ext_init.c`. With no static hooks enabled, the final Make invocation reads only SQLite’s configured Makefile and the files it includes.
+A nonempty `macros` array tells the driver to include the dispatcher. With only static hooks, `EXTRA_SRC` contains only `tsrc/misc_ext_init.c`. If a plain C hook is also enabled, its source follows the dispatcher. With no static hooks enabled, the final Make invocation reads only SQLite’s configured Makefile and the files it includes.
 
 #### Resulting build pipeline
 
 ```mermaid
 flowchart TD
     A["sqlite_build.sh"] --> B["Discover project hooks"]
-    A -->|"ext/misc modules"| C["Amalgamated sources"]
+    A -->|"ext/misc modules"| C["Guarded sources"]
     B --> C
+    B -->|"Plain C"| R["plain_names"]
+    R -->|"Append last"| E
     B --> D["Static extension hooks"]
     C --> E["EXTRA_SRC"]
     C -->|"Initializer guards"| H["Generate dispatcher"]
@@ -520,12 +534,13 @@ The packaged CLI, shared library, and static archive already contain the selecte
 
 To add a hook, place `sqlite_ext_<name>.sh` beside the driver. With `USE_EXTRAS=1`, the driver **sources every matching file** in filename order after registering the `ext/misc` modules. Each hook owns its switch, defaults, and prerequisites. No driver edit is needed. Use a conditional or `return 0` to skip a disabled hook. Avoid `exit 0` because the hook runs in the driver’s shell.
 
-Choose a unique C basename for each source and check its [initializer and guard](#initializer-names-and-collisions). All staged files share `tsrc`. Avoid names already used by SQLite, such as `main.c`. The driver rejects duplicate extension names and reserves `misc_ext_init.c` for the dispatcher before copying sources or removing an existing dispatcher. The [staging checks](#source-preparation-and-registration) also protect SQLite-owned names. Spaces in a source basename survive the handoff to Make. The output root must still be space-free.
+Choose a unique basename for each C source and local header. For registered extensions, check the [initializer and guard](#initializer-names-and-collisions). All staged files share `tsrc`. Avoid names already used by SQLite, such as `main.c`. The driver rejects duplicate extension names and reserves `misc_ext_init.c`, `.extension-sources` and `.extensions-ready`. PBLOB also reserves `fp16.h` and the `fp16` subtree when selected. The [staging checks](#source-preparation-and-registration) also protect SQLite-owned names. Spaces in a source basename survive the handoff to Make. The output root must still be space-free.
 
 Use the following registrations as needed.
 
 - Register extra downloads with `register_download URL CACHE_PATH`. Include header archives in `header_archives` to track changes. Downloads start after all hooks have registered.
-- Register preparation callbacks in `prepare_steps`. The [readiness check](#recover-or-switch-builds) does not inspect arbitrary files copied by a callback. List local headers and other inputs that need hashing in `hook_inputs` so changes trigger reconfiguration.
+- Register preparation callbacks in `prepare_steps` alongside a source registration. The driver rejects a callback with no source in its hook. Use `add_header` for local headers to stage and hash. Use `hook_inputs` to hash additional files such as inputs to a custom adapter.
+- Append compiler definitions such as `hook_defines+=(-DDEMO_TEST)` during registration. The driver applies them after setting defaults. Reserve `macros` for initializer guards.
 - Append a SQL query returning `1` to `smoke_tests` to verify the extension before publication.
 
 #### Add an amalgamated extension
@@ -539,6 +554,25 @@ add_source "$base/demo.c" DEMO
 ```
 
 Pass the initializer guard suffix `DEMO` as the second argument. The patcher derives `SQLITE_ENABLE_DEMO` from `sqlite3DemoInit`, and the driver checks for that guard in the generated dispatcher.
+
+#### Add plain C and local headers
+
+For a module that exports only a C API, use `add_plain_source PATH`. Supply each local dependency with `add_header PATH` in the same hook. Guarded and plain sources must have a `.c` suffix. Include fragments may use `.h`, `.inc` or another non-C suffix.
+
+For example, put these declarations in `sqlite_ext_helper.sh` if `src/helper.c` includes `"helper.h"` and that header includes `"constants.inc"`.
+
+```bash
+add_plain_source "$base/src/helper.c"
+add_header "$base/src/helper.h"
+add_header "$base/src/constants.inc"
+hook_defines+=(-DHELPER_TEST)
+```
+
+Use the staged basenames in literal quoted or angle-bracket includes, even when the inputs live in a subdirectory. The driver copies all inputs before bundling. [The header check](./tool/bundle_staged.tcl) verifies that every declared header is reachable from an amalgamated C root. Keep compiler-supplied headers undeclared. A header does not need a separate entry in `hook_inputs`.
+
+With only this hook, `EXTRA_SRC` is `tsrc/helper.c`. No guard, dispatcher or inventory entry is generated. For a mixed group, add `add_source "$base/src/demo.c" DEMO` to the example. The final order is `tsrc/misc_ext_init.c`, `tsrc/demo.c`, `tsrc/helper.c`, even when `helper.c` was declared first. Include a declaration in `demo.c` before calling a function defined later in `helper.c`.
+
+Test the plain function through a C client linked to each packaged library. A CLI query checks SQL registration only. The installed include directory still contains SQLite’s public headers. Supply your own public C headers to downstream clients separately.
 
 #### Add an independently compiled extension
 
@@ -658,6 +692,7 @@ For an optional [deployment check](#shared-sqlite), append `--check-deployment` 
 - [Helper tests](./tests/test_harness.py) also exercise cache, downloads, archive layout, and dependency handling with local fixtures.
 - [Native preset tests](./tests/test_presets.py) perform real builds, including custom hook selections. The tests relocate the package, run the CLI, and link and execute separate shared and static C clients. They verify registration, SQL results, warm offline reuse, and that a packaging failure leaves the published generation intact.
   - `test_drop_in_hook` checks a registration call following `(void)pzErrMsg;` on the same line and another following an unbraced conditional. Both `dropin_probe()` and `conditional_probe()` must return `42` through the CLI and both library clients. A failing initializer also checks diagnostic delivery to the loader and cleanup in the core path.
+  - `test_plain_hook` calls a plain function from both library types, then changes a header and a compiler definition, adds and removes a guarded source, and checks recovery after a missing header and an invalid include. The InfoSchema cases verify the default and opt-in interfaces without reading environment values.
   - `test_static_hooks` removes all Vec1 tools from a private harness and registers independent `alpha` and `beta` hooks. It checks both functions on all three products, the exact archive members, and the order, assignments, and digests of both Make fragments in the manifest.
 
 #### Full suite including the Conda wrapper

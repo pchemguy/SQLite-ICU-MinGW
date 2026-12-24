@@ -12,7 +12,7 @@ HARNESS = Path(__file__).resolve().parents[1] / "sqlite_build.sh"
 CLIENT = Path(__file__).with_name("client.c")
 SWITCHES = ("USE_ICU", "SQLITE_EXTRA", "USE_EXTRAS", "SQLITE_ENABLE_ICUEX",
             "SQLITE_ENABLE_PBLOB", "SQLITE_ENABLE_REGEXPMATCHES", "SQLITE_ENABLE_INFOSCHEMA",
-            "SQLITE_ENABLE_VEC1", "VEC1_AVX2")
+            "SQLITE_ENABLE_VEC1", "VEC1_AVX2", "SQLITE_ENABLE_ENVIRON")
 
 # Each stock source has a distinctive registration on a library connection.
 # regexpi distinguishes ext/misc/regexp.c from upstream ICU's regexp().
@@ -89,7 +89,7 @@ def clients(prefix, tmp_path, *, check_deployment=False):
     return [[shared], [static]]
 
 
-def check_connection(command, icu, stock, project, shell=False):
+def check_connection(command, icu, stock, project, shell=False, environ=False):
     functions = set(sql(command, "SELECT DISTINCT name FROM pragma_function_list").splitlines())
     modules = set(sql(command, "SELECT name FROM pragma_module_list").splitlines())
     collations = set(sql(command, "SELECT name FROM pragma_collation_list").splitlines())
@@ -111,6 +111,10 @@ def check_connection(command, icu, stock, project, shell=False):
 
     infoschema_modules = {"infoschema_functions", "infoschema_tables", "infoschema_stats"}
     assert infoschema_modules & modules == (infoschema_modules if "infoschema" in project else set())
+    assert ("infoschema_environ" in modules) == environ
+    assert ("infoschema_sqlite_path" in functions) == environ
+    if environ:
+        assert sql(command, "SELECT length(infoschema_sqlite_path())>0") == "1"
     if "infoschema" in project:
         probe = ("SELECT EXISTS(SELECT 1 FROM information_schema.functions "
                  "WHERE builtin=1 AND name='abs' AND narg=1)")
@@ -174,7 +178,7 @@ def test_shared_client_rejects_competing_sqlite(build_root, tmp_path, monkeypatc
     pytest.param("full", {"SQLITE_ENABLE_ICUEX": "0"}, True, True, ALL_PROJECT - {"icuex"}, id="no-icuex"),
     pytest.param("full", {"SQLITE_ENABLE_PBLOB": "0"}, True, True, ALL_PROJECT - {"pblob"}, id="no-pblob"),
     pytest.param("full", {"SQLITE_ENABLE_REGEXPMATCHES": "0"}, True, True, ALL_PROJECT - {"regexpmatches"}, id="no-regexpmatches"),
-    pytest.param("full", {"SQLITE_ENABLE_INFOSCHEMA": "0"}, True, True, ALL_PROJECT - {"infoschema"}, id="no-infoschema"),
+    pytest.param("full", {"SQLITE_ENABLE_INFOSCHEMA": "0", "SQLITE_ENABLE_ENVIRON": "1"}, True, True, ALL_PROJECT - {"infoschema"}, id="no-infoschema"),
     pytest.param("full", {"SQLITE_EXTRA": "0", "SQLITE_ENABLE_REGEXPMATCHES": "0"},
                  True, False, {"icuex", "pblob", "infoschema", "vec1"}, id="project-only"),
     pytest.param("bare", VEC1_ONLY, False, False, {"vec1"}, id="vec1-only"),
@@ -182,6 +186,8 @@ def test_shared_client_rejects_competing_sqlite(build_root, tmp_path, monkeypatc
     pytest.param("bare", {"USE_EXTRAS": "1", "SQLITE_ENABLE_ICUEX": "0", "SQLITE_ENABLE_PBLOB": "0",
                           "SQLITE_ENABLE_REGEXPMATCHES": "0", "SQLITE_ENABLE_VEC1": "0"},
                  False, False, {"infoschema"}, id="infoschema-only"),
+    pytest.param("bare", dict(VEC1_ONLY, SQLITE_ENABLE_INFOSCHEMA="1", SQLITE_ENABLE_VEC1="0",
+                              SQLITE_ENABLE_ENVIRON="1"), False, False, {"infoschema"}, id="environ"),
 ])
 def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, project, pytestconfig):
     env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
@@ -219,9 +225,11 @@ def test_distribution(build_root, tmp_path, preset, overrides, icu, stock, proje
         assert not objects
         check_static_rules(inputs, [])
         assert not any(line.startswith("VEC1_OBJS=") or line.endswith(str(rules)) for line in inputs)
-    check_connection(shell, icu, stock, project, shell=True)
+    environ = "infoschema" in project and overrides.get("SQLITE_ENABLE_ENVIRON") == "1"
+    assert ("-DSQLITE_ENABLE_ENVIRON" in inputs) == environ
+    check_connection(shell, icu, stock, project, shell=True, environ=environ)
     for command in clients(prefix, tmp_path, check_deployment=pytestconfig.getoption("--check-deployment")):
-        check_connection(command, icu, stock, project)
+        check_connection(command, icu, stock, project, environ=environ)
     if preset == "full" and not overrides:
         verify_cached_rebuild(build_root, tmp_path, env)
 
@@ -390,3 +398,90 @@ def verify_cached_rebuild(root, tmp_path, env):
     assert (root / "package").resolve() == published
     assert not list(root.glob(".work.*"))
     assert sql([root / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"], "SELECT str_casefold('ABC')") == "abc"
+
+
+def test_plain_hook(build_root, tmp_path, pytestconfig):
+    """Call a plain C function in both products, including after changing only a header."""
+    harness = tmp_path / "local hooks"
+    harness.mkdir()
+    driver = harness / HARNESS.name
+    shutil.copy2(HARNESS, driver)
+    shutil.copytree(HARNESS.parent / "tool", harness / "tool")
+    (harness / "helper.c").write_text(
+        '#include "helper.h"\nint plain_value(void){return OFFSET + BONUS;}\n')
+    (harness / "helper.h").write_text('#include <constants.inc>\nint plain_value(void);\n')
+    header = harness / "constants.inc"
+    header.write_text("#define OFFSET 40\n")
+    (harness / "sqlite_ext_helper.sh").write_text(
+        'add_plain_source "$base/helper.c"\nadd_header "$base/helper.h"\n'
+        'add_header "$base/constants.inc"\nhook_defines+=("-DBONUS=$BONUS")\n')
+    env = {key: value for key, value in os.environ.items() if key not in SWITCHES}
+    env.update(OUT_DIR=str(build_root), USE_EXTRAS="1", BONUS="2")
+    command = [driver, "--preset", "bare"]
+    build = build_root / "build"
+    ready = build / "tsrc/.extensions-ready"
+    manifest = build / "build-inputs.txt"
+    caller = tmp_path / "plain.c"
+    caller.write_text('#include <stdio.h>\nint plain_value(void);\n'
+                      'int main(void){printf("%d\\n",plain_value());return 0;}\n')
+
+    def verify(value, *, mixed=False):
+        subprocess.run(command, env=env, cwd=tmp_path, check=True)
+        inputs = manifest.read_text().splitlines()
+        files = [line for line in inputs if line.startswith("tsrc/")]
+        expected = ["tsrc/misc_ext_init.c", "tsrc/demo.c"] if mixed else []
+        assert files == [*expected, "tsrc/helper.c"]
+        assert sum(line.startswith("-DSQLITE_EXTRA_AUTOEXT=") for line in inputs) == int(mixed)
+        assert "-DSQLITE_ENABLE_HELPER" not in inputs
+        assert f"{hashlib.sha256(header.read_bytes()).hexdigest()}  {header}" in inputs
+        assert (build / "tsrc/misc_ext_init.c").exists() == mixed
+        assert ready.is_file()
+        prefix = tmp_path / f"package-{value}-{mixed}"
+        shutil.copytree(build_root / "package", prefix, symlinks=True)
+        pc_env = dict(env, PKG_CONFIG_PATH=str(prefix / "lib/pkgconfig"))
+        private = shlex.split(output(["pkg-config", "--static", "--libs", "sqlite3"], pc_env))
+        private.remove("-lsqlite3")
+        for kind, library in (("shared", "libsqlite3.so"), ("static", "libsqlite3.a")):
+            exe = tmp_path / kind
+            subprocess.run([env.get("CC", "gcc"), caller, prefix / "lib" / library,
+                            f"-Wl,-rpath,{prefix / 'lib'}", *private,
+                            "-o", exe], check=True)
+            assert output([exe]) == str(value)
+        cli = [prefix / "bin/sqlite3", "-batch", "-init", "/dev/null", ":memory:"]
+        for client in [cli, *clients(prefix, tmp_path, check_deployment=pytestconfig.getoption("--check-deployment"))]:
+            assert sql(client, "SELECT sqlite_compileoption_used('EXTRA_AUTOEXT')") == str(int(mixed))
+            if mixed:
+                assert sql(client, "SELECT demo_value()") == str(value)
+
+    verify(42)
+    original = (manifest.stat().st_mtime_ns, ready.stat().st_mtime_ns)
+    subprocess.run(command, env=env, cwd=tmp_path, check=True)
+    assert (manifest.stat().st_mtime_ns, ready.stat().st_mtime_ns) == original
+    (build / "tsrc/constants.inc").unlink()
+    subprocess.run(command, env=env, cwd=tmp_path, check=True)
+    assert (build / "tsrc/constants.inc").read_bytes() == header.read_bytes()
+    header.write_text("#define OFFSET 41\n")
+    verify(43)
+    env["BONUS"] = "3"
+    verify(44)
+    # Register the guarded source after the plain source. It must appear first.
+    (harness / "demo.c").write_text(r'''
+#include "helper.h"
+static void demoValue(sqlite3_context *ctx, int argc, sqlite3_value **argv){
+    sqlite3_result_int(ctx, plain_value());
+}
+int sqlite3DemoInit(sqlite3 *db){
+    return sqlite3_create_function(db, "demo_value", 0, SQLITE_UTF8, 0, demoValue, 0, 0);
+}
+''')
+    hook = harness / "sqlite_ext_zdemo.sh"
+    hook.write_text('add_source "$base/demo.c" DEMO\n')
+    verify(44, mixed=True)
+    hook.unlink()
+    env["BONUS"] = "4"
+    verify(45)
+    published = (build_root / "package").resolve()
+    (harness / "helper.h").write_text('#include "inc/constants.inc"\n')
+    failed = subprocess.run(command, env=env, cwd=tmp_path, text=True, capture_output=True)
+    assert failed.returncode and "constants.inc: declared header" in failed.stderr
+    assert not ready.exists() and (build_root / "package").resolve() == published

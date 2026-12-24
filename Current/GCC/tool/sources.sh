@@ -34,12 +34,34 @@ unpack_zip() {
     printf '%s\n' "${roots[0]}"
 }
 
+# Record the hook, role and original path even if two declarations have the same basename.
+record_input() {
+    local entry
+    printf -v entry 'Input %q %q %q' "${hook_owner:-ext/misc}" "$1" "$2"
+    input_records+=("$entry")
+}
+
 # Keep the guard's registration position even when static hooks interleave.
 add_source() {
+    record_input guarded "$1"
     sources+=("$1")
     names+=("${1##*/}")
     macros+=("$2")
     guard_sources[${#macros[@]}-1]=${1##*/}
+}
+
+# Plain sources follow registered sources in the amalgamation, with no initializer.
+add_plain_source() {
+    record_input plain "$1"
+    plain_sources+=("$1")
+    plain_names+=("${1##*/}")
+}
+
+# A local include is copied and tracked, but never passed to mksqlite3c.tcl.
+add_header() {
+    record_input header "$1"
+    headers+=("$1")
+    header_names+=("${1##*/}")
 }
 
 # Register a Make fragment ($1) and its optional NAME=value arguments in hook order.

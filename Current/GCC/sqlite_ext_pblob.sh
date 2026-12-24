@@ -44,6 +44,9 @@ if (( SQLITE_ENABLE_PBLOB )); then
     fp16="${cache:?}/fp16_master.zip"
     register_download https://github.com/Maratyszcza/FP16/archive/refs/heads/master.zip "$fp16"
     header_archives+=("$fp16")
+    # Reserve both destinations before any hook can copy into tsrc.
+    dependency_names+=(fp16.h fp16)
+    dependency_files+=(fp16.h fp16/fp16.h fp16/bitcasts.h fp16/macros.h)
     prepare_steps+=(stage_fp16_headers)
     smoke_tests+=("SELECT json_array(pblob_unpack(pblob_pack('[1,2]'))) = '[[1.0,2.0]]'")
 fi
