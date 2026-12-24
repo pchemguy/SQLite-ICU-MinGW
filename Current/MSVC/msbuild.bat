@@ -352,8 +352,33 @@ if /i not "%_LINK_DIR%"=="%_CL_DIR%" (
 )
 
 if "%EXIT_STATUS%"=="0" (
-    echo %INFO% Verified Microsoft linker.
-    goto :VERIFY_MS_LINKER_EXIT
+    rem This script is intentionally executed by conda_far.bat BEFORE Conda environment
+    rem is activated and will not detected collision due to subsequent Conda activation.
+    rem Check if local Conda environment exists and has MSYS link.exe. If __CONDA_PREFIX
+    rem has been defined by conda_far.bat, rename link.exe. Otherwise, print a warning.
+    
+    set "MSYS_LINK="
+    for /f "usebackq" %%D in (`dir /b /a:D`) do (
+        if exist "%~dp0%%D.bat" if exist "%~dp0%%D\Library\usr\bin\link.exe" (
+            set "MSYS_LINK=%~dp0%%D\Library\usr\bin\link.exe"
+        )
+    )
+
+    if "!MSYS_LINK!"=="" (
+        echo %INFO% Verified Microsoft linker.
+        goto :VERIFY_MS_LINKER_EXIT
+    )
+
+    if not defined __CONDA_PREFIX (
+        echo %WARN% MSBuild: Offending linker: "!MSYS_LINK!".
+        echo %WARN% MSBuild: No resolution and not an error, because __CONDA_PREFIX is not defined.
+        echo %INFO% Current Microsoft linker is OK.
+        goto :VERIFY_MS_LINKER_EXIT
+    )
+
+    set "_LINK_EXE=!MSYS_LINK!"
+    set "MSYS_LINK="
+    set "EXIT_STATUS=1"
 )
 
 :: --- Issue a warning and attempt resolving collision ---
@@ -375,6 +400,14 @@ if not exist "%_LINK_EXE:\Library\usr\bin\link.exe=%.bat" (
 )
 
 echo %WARN% Renaming the offending linker.
+
+if exist "%_LINK_EXE:~0,-4%_.exe" (
+    del /q "%_LINK_EXE:~0,-4%_.exe" || (
+        echo %ERROR% Failed to delete existing link_.exe.
+        goto :VERIFY_MS_LINKER_EXIT
+    )
+)
+
 ren "%_LINK_EXE%" "link_.exe" || (
     echo %ERROR% Failed to rename offending linker.
     goto :VERIFY_MS_LINKER_EXIT
