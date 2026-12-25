@@ -407,16 +407,24 @@ set "MSYS_LINK_EXE=%~f1"
 :: conda_far has already selected the local environment. Compare the complete
 :: path with the detected candidate before touching either executable.
 
+set "EXPECTED_LINK="
 if defined __CONDA_PREFIX (
     for %%F in ("%__CONDA_PREFIX%\Library\usr\bin\link.exe") do (
         set "EXPECTED_LINK=%%~fF"
     )
-    if /i not "%MSYS_LINK_EXE%"=="!EXPECTED_LINK!" (
-        echo %ERROR% MSBuild: __CONDA_PREFIX linker mismatch. No files renamed.
-        echo %INFO% Expected "!EXPECTED_LINK!".
-        echo %INFO% Detected "%MSYS_LINK_EXE%".
-        exit /b 1
+) else (
+    for /d %%D in ("%~dp0*") do (
+        if exist "%%~fD.bat" if exist "%%~fD\Library\usr\bin\link.exe" (
+            set "EXPECTED_LINK=%%~fD\Library\usr\bin\link.exe"
+        )
     )
+)
+
+if /i not "%MSYS_LINK_EXE%"=="%EXPECTED_LINK%" (
+    echo %ERROR% MSBuild: __CONDA_PREFIX linker mismatch. No files renamed.
+    echo %INFO% Expected "%EXPECTED_LINK%".
+    echo %INFO% Detected "%MSYS_LINK_EXE%".
+    exit /b 1
 )
 
 echo %WARN% Renaming offending linker "%MSYS_LINK_EXE%" to link_.exe.
