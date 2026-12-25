@@ -247,16 +247,23 @@ call :WHERE_CLI "dumpbin.exe"  "DUMPBIN_EXE"   || (set "EXIT_STATUS=!ERRORLEVEL!
 call :WHERE_CLI "curl.exe"     "CURL_EXE"      || (set "EXIT_STATUS=!ERRORLEVEL!")
 call :WHERE_CLI "tclsh.exe"    "TCLSH_EXE"   "True"
 
-if defined CL_EXE call :VERIFY_MS_LINKER "%CL_EXE%" "%LINK_EXE%" || set "EXIT_STATUS=1"
-
-if not exist "%windir%\System32\tar.exe" (
-    echo %ERROR% Windows tar is not found at "%windir%\System32\tar.exe".
+if not defined CL_EXE goto :MS_LINKER_DONE
+if not defined LINK_EXE goto :MS_LINKER_DONE
+call :VERIFY_MS_LINKER "%CL_EXE%" "%LINK_EXE%" && goto :MS_LINKER_DONE
+call :REPAIR_MS_LINKER "%LINK_EXE%"   || (set "EXIT_STATUS=1" && goto :MS_LINKER_DONE)
+call :WHERE_CLI "link.exe" "LINK_EXE" || (set "EXIT_STATUS=1" && goto :MS_LINKER_DONE)
+set "LINK_EXE=%CLIPATH%"
+call :VERIFY_MS_LINKER "%CL_EXE%" "%LINK_EXE%"
+if "!ERRORLEVEL!"=="0" (
+    echo %INFO% MSBuild: Verified Microsoft linker after rename.
+) else (
+    echo %ERROR% Failed to resolve conflict by renaming the offending link.exe.
     set "EXIT_STATUS=1"
 )
 
-if "%USE_ICU%"=="1" (
-    call :CHECK_ICU_MACHINE || set "EXIT_STATUS=1"
-)
+:MS_LINKER_DONE
+
+if "%USE_ICU%"=="1" (call :CHECK_ICU_MACHINE || set "EXIT_STATUS=1")
 
 echo:
 
@@ -342,97 +349,40 @@ set "_LINK_DIR=%~dp2"
 
 echo:
 
-link.exe /? 2>&1 | findstr.exe /i /c:"Microsoft (R) Incremental Linker" /c:"/INCREMENTAL" >nul
-set "EXIT_STATUS=%ERRORLEVEL%"
+:: Fail check if link.exe and cl.exe do not belong in the same directory.
 
 if /i not "%_LINK_DIR%"=="%_CL_DIR%" (
-    echo %WARN% MSBuild: link.exe directory does not match active cl.exe directory.
+    echo %ERROR% MSBuild: link.exe directory does not match active cl.exe directory.
     echo %INFO% MSBuild: Resolved link.exe: "%_LINK_EXE%"
     echo %INFO% MSBuild: Active cl.exe:     "%_CL_EXE%"
+    set "EXIT_STATUS=1"
+    goto :VERIFY_MS_LINKER_EXIT
 )
 
-rem Detect the offending path independently of conda_far's marker.
+:: Before Conda activation, the local MSYS linker is not yet on PATH.
+
 set "MSYS_LINK="
-if "%EXIT_STATUS%"=="0" (
-    rem Before activation the local MSYS linker is not yet on PATH.
-    for /d %%D in ("%~dp0*") do (
-        if exist "%%~fD.bat" if exist "%%~fD\Library\usr\bin\link.exe" (
-            set "MSYS_LINK=%%~fD\Library\usr\bin\link.exe"
+for /d %%D in ("%~dp0*") do (
+    if exist "%%~fD.bat" if exist "%%~fD\Library\usr\bin\link.exe" (
+        set "MSYS_LINK=%%~fD\Library\usr\bin\link.exe"
+        echo %WARN% MSBuild: Local Conda link.exe may shadow MSVC after activation: "!MSYS_LINK!".
+        if not defined __CONDA_PREFIX (
+            echo %WARN% MSBuild: __CONDA_PREFIX is not defined. Leaving the local linker unchanged.
+        ) else (
+            rem Overwrite LINK_EXE and fail, so the orchestrator rename it and recheck.
+            set "LINK_EXE=!MSYS_LINK!" & endlocal & exit /b 1
         )
     )
-    if not defined MSYS_LINK goto :LINK_OK
-    if not defined __CONDA_PREFIX (
-        echo %WARN% MSBuild: Local Conda linker may shadow MSVC after activation: "!MSYS_LINK!".
-        echo %WARN% MSBuild: __CONDA_PREFIX is not defined. Leaving the local linker unchanged.
-        goto :LINK_OK
-    )
-) else (
-    rem Active collision. Without conda_far only repair a local bootstrap install.
-    set "MSYS_LINK=%_LINK_EXE%"
-    if not defined __CONDA_PREFIX (
-        if not defined CONDA_PREFIX goto :UNMANAGED_LINK
-        if not exist "%CONDA_PREFIX%.bat" goto :UNMANAGED_LINK
-        for %%F in ("%CONDA_PREFIX%\Library\usr\bin\link.exe") do if /i not "%%~fF"=="%_LINK_EXE%" goto :UNMANAGED_LINK
-    )
 )
-
-if defined __CONDA_PREFIX (
-    for %%F in ("%__CONDA_PREFIX%\Library\usr\bin\link.exe") do set "EXPECTED_LINK=%%~fF"
-    if /i not "!EXPECTED_LINK!"=="!MSYS_LINK!" (
-        echo %ERROR% MSBuild: __CONDA_PREFIX linker mismatch. No files renamed. 1>&2
-        echo %ERROR% Expected "!EXPECTED_LINK!", detected "!MSYS_LINK!". 1>&2
-        exit /b 1
-    )
-)
-
-set "EXIT_STATUS=1"
-if exist "%MSYS_LINK%\" goto :UNMANAGED_LINK
-for %%F in ("%MSYS_LINK%") do set "MSYS_DIR=%%~dpF"
-set "BACKUP=link_.exe"
-set "SUFFIX=0"
-:LINK_BACKUP
-if exist "%MSYS_DIR%%BACKUP%" (
-    set /a SUFFIX+=1 >nul
-    set "BACKUP=link_!SUFFIX!.exe"
-    goto :LINK_BACKUP
-)
-echo %WARN% MSBuild: Renaming "%MSYS_LINK%" to "%BACKUP%".
-ren "%MSYS_LINK%" "%BACKUP%" || goto :VERIFY_MS_LINKER_EXIT
-
-call :WHERE_CLI "cl.exe" "CL_EXE"
-set "CL_EXE=%CLIPATH%"
-call :WHERE_CLI "link.exe" "LINK_EXE"
-set "LINK_EXE=%CLIPATH%"
 
 link.exe /? 2>&1 | findstr.exe /i /c:"Microsoft (R) Incremental Linker" /c:"/INCREMENTAL" >nul
 set "EXIT_STATUS=%ERRORLEVEL%"
 
-if not defined CL_EXE set "EXIT_STATUS=1"
-if not defined LINK_EXE set "EXIT_STATUS=1"
-if /i not "%CL_EXE:cl.exe=%"=="%LINK_EXE:link.exe=%" (
-    echo %ERROR% MSBuild: Linker and compiler are not in the same directory.
-    set "EXIT_STATUS=1"
-)
-
 if "%EXIT_STATUS%"=="0" (
-    echo %INFO% MSBuild: Verified Microsoft linker after rename.
+    echo %INFO% Verified Microsoft linker.
 ) else (
-    echo %ERROR% Failed to resolve conflict by renaming the offending link.exe.
+    echo %ERROR% Microsoft linker collison detected.
 )
-
-goto :VERIFY_MS_LINKER_EXIT
-
-:UNMANAGED_LINK
-echo %ERROR% MSBuild: Unexpected link.exe "%_LINK_EXE%". Check PATH. No files renamed. 1>&2
-exit /b 1
-
-:LINK_OK
-if not "%EXIT_STATUS%"=="0" goto :UNMANAGED_LINK
-if defined __CONDA_PREFIX if defined CONDA_PREFIX if /i not "%_LINK_DIR%"=="%_CL_DIR%" (
-    echo %ERROR% MSBuild: Linker and compiler are not in the same directory. 1>&2
-    exit /b 1
-)
-echo %INFO% Verified Microsoft linker.
 
 :VERIFY_MS_LINKER_EXIT
 
@@ -440,6 +390,65 @@ if not defined EXIT_STATUS (set "EXIT_STATUS=0")
 endlocal & exit /b %EXIT_STATUS%
 :: ============================================================================
 :: ============================================================================ VERIFY_MS_LINKER END
+
+
+:: ============================================================================ REPAIR_MS_LINKER BEGIN
+:: ============================================================================
+:REPAIR_MS_LINKER
+:: ---------------------------------------------------------------------
+:: %1 - link.exe path.
+:: ---------------------------------------------------------------------
+
+setlocal
+set "EXIT_STATUS=0"
+
+set "MSYS_LINK_EXE=%~1"
+
+:: Ensure backslashes for literal checks against %~dp0
+set "MSYS_LINK_EXE=%MSYS_LINK_EXE:/=\%"
+set 
+
+echo %WARN% Renaming offending link.exe.
+
+:: Fail, if not a local MSYS link.exe.
+
+if "!MSYS_LINK_EXE:%~dp0=!"=="!MSYS_LINK_EXE!" (
+    echo %ERROR% Refusing automatic renaming of non-local MSYS link.exe.
+    exit /b 1
+)
+
+:: Fail, if __CONDA_PREFIX is defined and points to a different link.exe.
+
+if not defined __CONDA_PREFIX goto :SKIP__CONDA_PREFIX
+
+set "__CONDA_PREFIX=%__CONDA_PREFIX:/=\%"
+if "!MSYS_LINK_EXE:%__CONDA_PREFIX%=!"=="!MSYS_LINK_EXE!" (
+    echo %ERROR% __CONDA_PREFIX is defined and does not contain target link.exe.
+    echo %INFO% __CONDA_PREFIX = %__CONDA_PREFIX%
+    echo %INFO% MSYS_LINK_EXE  = %MSYS_LINK_EXE%
+    exit /b 1
+)
+
+:SKIP__CONDA_PREFIX
+
+if exist "%MSYS_LINK_EXE:~0,-4%_.exe" (
+    del /q "%MSYS_LINK_EXE:~0,-4%_.exe" || (
+        echo %ERROR% Failed to delete existing link_.exe.
+        exit /b 1
+    )
+)
+
+ren "%_LINK_EXE%" "link_.exe" || (
+    echo %ERROR% Failed to rename offending link.exe.
+    exit /b 1
+)
+
+echo %INFO% Renamed offending link.exe.
+
+if not defined EXIT_STATUS (set "EXIT_STATUS=0")
+endlocal & exit /b %EXIT_STATUS%
+:: ============================================================================
+:: ============================================================================ REPAIR_MS_LINKER END
 
 
 :: ============================================================================ CHECK_ICU_MACHINE BEGIN
