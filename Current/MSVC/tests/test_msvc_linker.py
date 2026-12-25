@@ -16,6 +16,7 @@ def test_helper_copies_and_launcher_order():
     assert script == (ROOT / "pyenv/msbuild.bat").read_bytes()
     launcher = (ROOT / "pyenv/conda_far.bat").read_text()
     check = 'call "%~dp0msbuild.bat"'
+    assert (ROOT / "sqlite_msbuild.bat").read_text().count(check) == 1
     assert launcher.count(check) == 1
     assert launcher.index(check) < launcher.index('call "%CONDA_BAT%" activate')
 
@@ -48,7 +49,7 @@ def linker_probe(tmp_path):
     decoy = tmp_path / "link.exe"
     decoy.write_bytes(b"unrelated")
 
-    def run(marker="", active=None, first=None, fallback=None):
+    def run(marker="", active=None, first=None, fallback=None, *, helper=probe):
         paths = []
         if first:
             paths.append(first)
@@ -64,7 +65,7 @@ def linker_probe(tmp_path):
                    VISUALSTUDIOVERSION="17.0", VSCMD_ARG_TGT_ARCH="x64",
                    USE_ICU="0", NO_COLOR="1")
         result = subprocess.run(
-            f'"{env["COMSPEC"]}" /d /e:on /v:on /s /c ""{probe}""',
+            f'"{env["COMSPEC"]}" /d /e:on /v:on /s /c ""{helper}""',
             cwd=work, env=env, text=True, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=30,
         )
@@ -132,16 +133,40 @@ def test_unmanaged_linker_is_untouched(linker_probe, tmp_path, case):
     assert local.read_bytes() == original and not local.with_name("link_.exe").exists()
 
 
-def test_driver_recognizes_active_bundled_environment(linker_probe):
+@pytest.fixture
+def bundled_linker(linker_probe):
     prefix, local, run = linker_probe
     nested = prefix.parent / "pyenv" / prefix.name
     nested.parent.mkdir()
+    shutil.copy2(ROOT / "pyenv/msbuild.bat", nested.parent)
     prefix.with_suffix(".bat").rename(nested.with_suffix(".bat"))
     prefix.rename(nested)
-    detected = nested / local.relative_to(prefix)
-    result = run(active=nested)
+    return nested, nested / local.relative_to(prefix), run
+
+
+def test_root_helper_does_not_search_pyenv(bundled_linker):
+    prefix, local, run = bundled_linker
+    original = local.read_bytes()
+    backup = local.with_name("link_.exe")
+    backup.write_bytes(b"previous")
+
+    dormant = run()
+    assert dormant.returncode == 0, dormant.stdout
+    assert str(local) not in dormant.stdout
+
+    active = run(active=prefix)
+    assert active.returncode != 0 and "No files renamed" in active.stdout, active.stdout
+    assert str(local) in active.stdout
+    assert local.read_bytes() == original and backup.read_bytes() == b"previous"
+
+
+def test_pyenv_helper_repairs_bundled_linker_before_activation(bundled_linker):
+    prefix, local, run = bundled_linker
+    original = local.read_bytes()
+    result = run(marker=prefix, helper=prefix.parent / "msbuild.bat")
     assert result.returncode == 0, result.stdout
-    assert not detected.exists() and detected.with_name("link_.exe").is_file()
+    assert str(local) in result.stdout and "Verified Microsoft linker after rename" in result.stdout
+    assert not local.exists() and local.with_name("link_.exe").read_bytes() == original
 
 
 def test_recheck_rejects_another_shadowing_tool(linker_probe, tmp_path):
