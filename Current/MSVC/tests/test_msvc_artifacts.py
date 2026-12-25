@@ -1,4 +1,4 @@
-"""Exercise MSVC package publication with Tcl or SQLite's bootstrap Jim."""
+"""Test the standalone artifact collector with Tcl or SQLite's bootstrap Jim."""
 
 from pathlib import Path
 import shutil
@@ -115,10 +115,3 @@ def test_dependency_copies(collect, tmp_path):
     collect(icu=deps, zlib=deps)
     for dll in deps.iterdir():
         assert (tmp_path / "bin" / dll.name).read_bytes() == dll.read_bytes()
-
-
-def test_driver_propagates_failure():
-    driver = (ROOT / "sqlite_msbuild.bat").read_text()
-    check = 'if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%'
-    assert "call :COLLECT_BINARIES %*\n" + check in driver
-    assert '"%ZLIB_RUNTIME%" %*\n' + check in driver

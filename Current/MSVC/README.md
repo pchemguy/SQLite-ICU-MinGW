@@ -23,7 +23,7 @@ This project provides a customizable SQLite build harness for Windows. [sqlite_m
 3. For a build without ICU or Conda, choose the [bare preset](#presets). For a custom selection, disable ICU and either ICUex or the whole project hook group.
 
 > [!WARNING]
-> During preflight, the [linker check](#msvc-activation-and-environment-verification) can rename a conflicting Conda/MSYS `Library\usr\bin\link.exe` outside the build base. [Collection](#packaged-artifacts) replaces managed files and retires binaries omitted by a successful partial build.
+> During preflight, the [linker check](#msvc-activation-and-environment-verification) can rename a conflicting Conda/MSYS `Library\usr\bin\link.exe` to `link_.exe` outside the build base. [Collection](#packaged-artifacts) clears files directly under `out\bin`. Keep unrelated files elsewhere.
 
 Run the default build in CMD from the directory containing `sqlite_msbuild.bat`. It builds or reuses ZLIB, stages ICU, and enables the 15 `ext/misc` modules and all five project hooks.
 
@@ -153,13 +153,13 @@ Use `sqlite_msbuild.bat [NMAKE_TARGET_OR_OPTION ...]`. Ordinary arguments go to 
 | `sqlite3.exe`, `sqlite3.dll` | `out\bin` | Command-line shell and SQLite runtime |
 | `zlib1.dll` | `out\bin` | Collected when ZLIB is enabled and the file is present. The default `sqlite3.dll` links ZLIB statically. |
 | `icu*.dll` | `out\bin` | ICU runtime libraries when ICU is enabled. |
-| `sqlite3.h`, `sqlite3ext.h`, `sqlite3session.h` | `out\include` | Generated SQLite headers |
+| `sqlite3*.h` from `out\build` | `out\include` | Generated SQLite headers |
 | `sqlite3.def`, `sqlite3.lib` | `out\lib\import` | Export definition and import library for linking against `sqlite3.dll` |
 | `libsqlite3.lib` | `out\lib\static` | Static SQLite library, not the DLL import library |
 
-The [collector](tool/collect_artifacts.tcl) requires the static library, DEF, import library and `sqlite3.h`, `sqlite3ext.h` and `sqlite3session.h`. The default build, `core` and `all` require both the DLL and the shell. An explicit `dll` or `sqlite3.dll` target requires the DLL alone in addition to the common files. The `shell` and `sqlite3.exe` targets select the shell. Other explicit targets publish the common files. ICU builds require matching common, data and internationalization DLLs. The collector copies `zlib1.dll` when enabled and still present after the upstream static rebuild.
+**Collection is best effort.** `:COLLECT_BINARIES` clears files directly under `out\bin` before copying available products. It does not clear the include or library directories, so older files can remain there. The collector returns success even if an expected artifact is absent or a copy fails. Exit `0` is **not** a guarantee of a complete or current distribution. Check the files required by your consumer. Do not keep unrelated files in `out\bin`.
 
-The driver returns a failure for missing or empty required files, failed copies or failed installation. Collection stages and checks byte counts before replacement, rolls back a failed installation and reports any backup it cannot restore. A successful partial build removes omitted managed binaries, including an old shell or DLL. Unrelated files remain in place. A failed build can leave the previous package available, so check the exit status before using it.
+The [standalone Tcl collector](tool/collect_artifacts.tcl) has its own [tests](tests/test_msvc_artifacts.py). The driver uses its inline `:COLLECT_BINARIES` routine.
 
 #### Static library vs. import library
 
@@ -410,7 +410,7 @@ Reusing a cache avoids downloading different source bytes. It does not reproduce
 
 ### Exit status
 
-Most stages stop on a nonzero status. A dispatched diagnostic returns `100` and ends the build before downloads. Normal completion returns `0` only after [artifact collection](#packaged-artifacts) succeeds for the requested targets.
+Most stages stop on a nonzero status. A dispatched diagnostic returns `100` and ends the build before downloads. Normal completion returns `0`, but [artifact collection](#packaged-artifacts) is best effort. A missing output or failed copy during collection does not necessarily change that status.
 
 If a source-preparation or export script exits silently, the batch file reports the failed step, the caller, the interpreter, the Tcl script and the signed exit code on stderr. The build stops with that code. The driver checks for any nonzero value because a Windows process failure can return a negative code.
 
@@ -427,7 +427,7 @@ The [driver](sqlite_msbuild.bat) forwards its arguments with `call :MAIN %*` and
 | 3. [ZLIB](#zlib-staging-and-build) | With `USE_ZLIB=1`, `:ZLIB_DOWNLOAD` and `:ZLIB_EXTRACT` use the same [download](#download_filebat-walkthrough) and [extraction](#extract_archivebat-walkthrough) helpers. `:ZLIB_BUILD` checks `out\sqlite\compat\zlib` and runs the ZLIB target if needed. |
 | 4. [ICU](#conda-icu-staging) | `:ICU_CONDA` stages or validates `compat\icu` for the selected architecture. |
 | 5. [Target tree](#target-source-initialization) | `:SQLITE_BUILD_INIT` runs `.target_source`. When selected, `:EXTRA_SRC_STOCK` prepares the `ext/misc` modules, and `:EXTRA_SRC_THIRD` calls project hooks, in that order. |
-| 6. [Build and export](#exports-and-import-library) | `:SQLITE_BUILD` passes `EXTRA_SRC` and the registered makefile fragments to NMake, which inherits `OPT_XTRA` and `TLIBS` from the environment. The driver requests `sqlite3.def`, replaces the export list, builds the requested targets and regenerates the import library. `:COLLECT_BINARIES` checks and publishes the [requested artifacts](#packaged-artifacts). |
+| 6. [Build and export](#exports-and-import-library) | `:SQLITE_BUILD` passes `EXTRA_SRC` and the registered makefile fragments to NMake, which inherits `OPT_XTRA` and `TLIBS` from the environment. The driver requests `sqlite3.def`, replaces the export list, builds the requested targets, and regenerates the import library. `:COLLECT_BINARIES` copies [available artifacts](#packaged-artifacts). |
 
 ### Directory layout
 
@@ -470,8 +470,7 @@ The same checks run after activation or reuse, including on a fully cached build
 | `dumpbin.exe` | Reads ICU DLL machine types during verification and lists static-library symbols during export generation. |
 | `curl.exe` | Downloads sources on a cache miss. |
 | `link.exe` | Links the DLL and shell. The resolved executable must identify as the Microsoft Incremental Linker. The helper compares its location with the active `cl.exe` toolset and detects common MSYS/Git/Conda linker collisions. |
-| Linker collision recovery | The helper checks the independently detected path against `__CONDA_PREFIX` when set. It preserves existing backups and verifies that the recovered linker belongs to the compiler directory. |
-| Windows tar | The default extractor uses `%windir%\System32\tar.exe`. Preflight requires that file even when you [use 7-Zip](#switching-to-7-zip) for extraction. Another `tar.exe` on `PATH` does not satisfy the check. |
+| Linker collision recovery | The helper verifies the target before replacing any previous `link_.exe` and checks the recovered Microsoft linker against the active compiler directory. |
 | External Tcl | `tclsh.exe` on `PATH` is reported if present. Its absence is a **warning**, not an error. The harness sets `TCLSH_CMD` to `out\build\jimsh0.exe` to run its Tcl source-preparation tools. It does not search `TCL_HOME` or modify `PATH` to locate Tcl. |
 | Conda ICU (`USE_ICU=1`) | `CONDA_PREFIX` must be set, and `Library\bin` must contain a versioned `icuuc<digits>.dll`. `dumpbin /headers` checks each matching DLL’s PE machine code (`14C` for x86 and `8664` for x64). A missing, unreadable, or mismatched DLL fails verification. A match is printed with its path, machine, and target. This check also runs when the staged ICU tree already exists. |
 
@@ -479,11 +478,13 @@ The same checks run after activation or reuse, including on a fully cached build
 
 The [Conda environment scripts](pyenv/), [harness tests](#harness-tests), and [Python DLL-path diagnostic](tool/sqlite3_dll_path.py) run separately from the SQLite build.
 
-The [bootstrap script](pyenv/Anaconda.bat) downloads the `win-64` Micromamba executable. [conda_far.bat](pyenv/conda_far.bat) calls its sibling `pyenv\msbuild.bat` before and after Conda activation. On success, the launcher sets `DISTUTILS_USE_SDK=1` for setuptools. The SQLite harness itself does not install Conda, ICU, Visual Studio, or Build Tools.
+The [bootstrap script](pyenv/Anaconda.bat) downloads the `win-64` Micromamba executable. Before activating Conda, [conda_far.bat](pyenv/conda_far.bat) calls its sibling `pyenv\msbuild.bat` to verify the MSVC toolchain and resolved linker. On success, the launcher sets `DISTUTILS_USE_SDK=1` for setuptools. The SQLite harness itself does not install Conda, ICU, Visual Studio, or Build Tools.
 
-The [MSVC helper](msbuild.bat) checks the Microsoft signature in `link.exe /?` and compares the linker directory with the active `cl.exe` directory. Before activation, it looks for `<name>.bat` and `<name>\Library\usr\bin\link.exe` beside the script, independently of the working directory and the launcher. With a working Microsoft linker and no `__CONDA_PREFIX`, it warns about the local MSYS file and leaves it alone. Only `conda_far.bat` sets `__CONDA_PREFIX`. If the linker path under that prefix differs from the independently detected path, verification fails before any rename.
+The [MSVC helper](msbuild.bat) requires the Microsoft linker beside the active `cl.exe`. Before activation it checks for a local `<name>.bat` and `<name>\Library\usr\bin\link.exe` beside the helper, independently of the caller's working directory and the launcher. When the current linker is valid and `__CONDA_PREFIX` is absent, a dormant local conflict produces a warning and leaves the file untouched. Only `conda_far.bat` sets `__CONDA_PREFIX`. When set, the complete linker path under that prefix must match the detected path before repair. A mismatch reports both paths and stops the build.
 
-If a non-Microsoft linker is already active, its resolved path is the candidate. Without the launcher marker, automatic recovery requires the active `CONDA_PREFIX`, its matching bootstrap script and its exact MSYS linker path. An unmanaged collision fails. The helper preserves any existing `link_.exe` by choosing `link_1.exe`, `link_2.exe` and so on. After a rename it resolves both tools again and requires the Microsoft linker beside `cl.exe`. The launcher repeats the check after activation. Use `where.exe cl.exe` and `where.exe link.exe` to inspect resolution.
+If a conflicting linker is already on `PATH`, the helper checks the resolved executable. Without the launcher marker, recovery requires the exact `Library\usr\bin\link.exe` of the active `CONDA_PREFIX` and its matching bootstrap script beside the helper or in its `pyenv` directory. Other collisions fail without a rename.
+
+Repair deletes any existing `link_.exe` and renames the validated `link.exe` to `link_.exe`. The helper then resolves `link.exe` again and checks its directory and Microsoft signature. Use `where.exe cl.exe` and `where.exe link.exe` to inspect resolution.
 
 ### Downloads and cache
 
@@ -517,7 +518,7 @@ The harness removes old `out\stdout.log` and `out\stderr.log` during setup. Neit
 
 ### `extract_archive.bat` walkthrough
 
-[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected on-disk path under `DST` of a file or directory from the archive, not the interruption marker. When a distribution ships inside a version-suffixed top-level directory, the caller supplies the unversioned directory name in `FLAG` without having to know the release version.
+[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected on-disk path under `DST` of a file or directory from the archive, not the interruption marker. When a distribution ships inside a version-suffixed top-level directory, the caller supplies the unversioned directory name in `FLAG` without having to know the release version. The default extractor checks `%windir%\System32\tar.exe` when extraction is needed.
 
 1. **Check for reuse.** The archive file (`SRC`) and destination directory (`DST`) must exist, even on a rerun. If `FLAG` exists and `DST\<archive-name>.part` does not, return success without invoking tar. If the marker exists, retry even if `FLAG` is already present.
 2. **Find the container name.** Take the path of `FLAG` relative to `DST`, append `*` to its first component only, and pass that glob to Windows `tar -tf`. The helper creates or reuses the interruption marker to hold the listing. The matched path reveals the actual top-level directory name, including any version suffix. No match is an error. Use an archive with one matching root. The glob neither validates a version nor rejects ambiguous matches.
@@ -991,6 +992,7 @@ The [pytest configuration](tests/pytest.ini) and [conftest.py](tests/conftest.py
 | What you want to verify | How to check it |
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks, and project-hook selection. Run `pytest -q -rs test_msbuild_check.py test_dependency_staging.py -k "discovery or icu or 7z or import_library"` for the inherited `DIRCMD`, extraction and import-library cases. The failure fixtures use MSVC to build a small stand-in executable. Verify your own DLL with a linked client. |
+| MSVC linker recovery | Run `python -m pytest -q -rs test_msvc_linker.py` in a developer prompt. The tests run the complete helper from an unrelated directory and exercise local detection, a mismatched launcher path, backup replacement, refusal of unmanaged linkers and a failed recheck. |
 | Source preparation in CMD | `pytest -q -rs test_dependency_staging.py -k "stock_stage or stage_pairs or reports_silent_exit or bad_working_directory"` exercises the stock source list, ordinary and negative exit codes, and directory failures. The short fixtures run with Jim or Tcl. The failure cases simulate ordinary errors, stack overflow and access violation. |
 | Stock sources with bootstrap Jim | Run `pytest -q -rs test_dependency_staging.py::test_stock_stage_cached_bootstrap`. This test runs the stock batch stage twice on disposable copies of the 15 actual `ext/misc` modules. It checks the registrations, source integrity and identical staged output with `DIRCMD` cleared and with `/s /l` inherited. It requires `out\build\jimsh0.exe` and either `out\cache\sqlite.zip` or `out\sqlite\ext\misc`. Missing prerequisites produce an explicit skip. No network access or full rebuild is needed. |
 | Static hook interface | The portable checks in [test_vec1.py](tests/test_vec1.py) cover both NMake calls, the dispatcher flag, and the Vec1 prerequisites. On Windows, `pytest -q test_vec1.py -k native_vec1_hook` runs the hook in CMD with Jim or Tcl. It checks the x64 default, scalar override, and disabled mode, including preservation of existing `TLIBS` and `STATIC_RULES` entries. These hook checks need neither the SQLite ZIP nor a compiler. |

@@ -365,14 +365,16 @@ set "MSYS_LINK="
 for /d %%D in ("%~dp0*") do (
     if exist "%%~fD.bat" if exist "%%~fD\Library\usr\bin\link.exe" (
         set "MSYS_LINK=%%~fD\Library\usr\bin\link.exe"
-        echo %WARN% MSBuild: Local Conda link.exe may shadow MSVC after activation: "!MSYS_LINK!".
-        if not defined __CONDA_PREFIX (
-            echo %WARN% MSBuild: __CONDA_PREFIX is not defined. Leaving the local linker unchanged.
-        ) else (
-            rem Overwrite LINK_EXE and fail, so the orchestrator rename it and recheck.
-            set "LINK_EXE=!MSYS_LINK!" & endlocal & exit /b 1
-        )
     )
+)
+
+if defined MSYS_LINK (
+    echo %WARN% MSBuild: Local Conda link.exe may shadow MSVC after activation: "%MSYS_LINK%".
+    if defined __CONDA_PREFIX (
+        rem Export the independently detected path to the caller for repair.
+        endlocal & set "LINK_EXE=%MSYS_LINK%" & exit /b 1
+    )
+    echo %WARN% MSBuild: __CONDA_PREFIX is not defined. Leaving the local linker unchanged.
 )
 
 link.exe /? 2>&1 | findstr.exe /i /c:"Microsoft (R) Incremental Linker" /c:"/INCREMENTAL" >nul
@@ -381,7 +383,7 @@ set "EXIT_STATUS=%ERRORLEVEL%"
 if "%EXIT_STATUS%"=="0" (
     echo %INFO% Verified Microsoft linker.
 ) else (
-    echo %ERROR% Microsoft linker collison detected.
+    echo %ERROR% Microsoft linker collision detected.
 )
 
 :VERIFY_MS_LINKER_EXIT
@@ -400,53 +402,55 @@ endlocal & exit /b %EXIT_STATUS%
 :: ---------------------------------------------------------------------
 
 setlocal
-set "EXIT_STATUS=0"
+set "MSYS_LINK_EXE=%~f1"
 
-set "MSYS_LINK_EXE=%~1"
+:: conda_far has already selected the local environment. Compare the complete
+:: path with the detected candidate before touching either executable.
 
-:: Ensure backslashes for literal checks against %~dp0
-set "MSYS_LINK_EXE=%MSYS_LINK_EXE:/=\%"
-set 
-
-echo %WARN% Renaming offending link.exe.
-
-:: Fail, if not a local MSYS link.exe.
-
-if "!MSYS_LINK_EXE:%~dp0=!"=="!MSYS_LINK_EXE!" (
-    echo %ERROR% Refusing automatic renaming of non-local MSYS link.exe.
+if not defined __CONDA_PREFIX goto :CHECK_ACTIVE_MSYS_LINK
+set "PREFIX=%__CONDA_PREFIX:/=\%"
+for %%F in ("%PREFIX%\Library\usr\bin\link.exe") do set "EXPECTED_LINK=%%~fF"
+if /i not "%MSYS_LINK_EXE%"=="%EXPECTED_LINK%" (
+    echo %ERROR% MSBuild: __CONDA_PREFIX linker mismatch. No files renamed. 1>&2
+    echo %INFO% Expected "%EXPECTED_LINK%", detected "%MSYS_LINK_EXE%". 1>&2
     exit /b 1
 )
+goto :RENAME_MSYS_LINK
 
-:: Fail, if __CONDA_PREFIX is defined and points to a different link.exe.
+:CHECK_ACTIVE_MSYS_LINK
+:: With no launcher marker, only repair the active local bootstrap install.
+:: The build driver can run from the parent of the bundled pyenv directory.
 
-if not defined __CONDA_PREFIX goto :SKIP__CONDA_PREFIX
+if not defined CONDA_PREFIX goto :UNMANAGED_LINK
+set "PREFIX=%CONDA_PREFIX:/=\%"
+for %%D in ("%PREFIX%\.") do set "PREFIX=%%~fD"
+if /i not "%MSYS_LINK_EXE%"=="%PREFIX%\Library\usr\bin\link.exe" goto :UNMANAGED_LINK
+if not exist "%PREFIX%.bat" goto :UNMANAGED_LINK
+for %%D in ("%PREFIX%") do set "PARENT=%%~dpD"
+if /i not "%PARENT%"=="%~dp0" if /i not "%PARENT%"=="%~dp0pyenv\" goto :UNMANAGED_LINK
 
-set "__CONDA_PREFIX=%__CONDA_PREFIX:/=\%"
-if "!MSYS_LINK_EXE:%__CONDA_PREFIX%=!"=="!MSYS_LINK_EXE!" (
-    echo %ERROR% __CONDA_PREFIX is defined and does not contain target link.exe.
-    echo %INFO% __CONDA_PREFIX = %__CONDA_PREFIX%
-    echo %INFO% MSYS_LINK_EXE  = %MSYS_LINK_EXE%
-    exit /b 1
-)
+:RENAME_MSYS_LINK
+if not exist "%MSYS_LINK_EXE%" goto :UNMANAGED_LINK
+if exist "%MSYS_LINK_EXE%\" goto :UNMANAGED_LINK
+if exist "%~dp1link_.exe\" goto :UNMANAGED_LINK
 
-:SKIP__CONDA_PREFIX
-
-if exist "%MSYS_LINK_EXE:~0,-4%_.exe" (
-    del /q "%MSYS_LINK_EXE:~0,-4%_.exe" || (
+echo %WARN% Renaming offending linker "%MSYS_LINK_EXE%" to link_.exe.
+if exist "%~dp1link_.exe" (
+    del /q "%~dp1link_.exe"
+    if exist "%~dp1link_.exe" (
         echo %ERROR% Failed to delete existing link_.exe.
         exit /b 1
     )
 )
-
-ren "%_LINK_EXE%" "link_.exe" || (
+ren "%MSYS_LINK_EXE%" "link_.exe" || (
     echo %ERROR% Failed to rename offending link.exe.
     exit /b 1
 )
+endlocal & exit /b 0
 
-echo %INFO% Renamed offending link.exe.
-
-if not defined EXIT_STATUS (set "EXIT_STATUS=0")
-endlocal & exit /b %EXIT_STATUS%
+:UNMANAGED_LINK
+echo %ERROR% MSBuild: Refusing automatic repair of "%MSYS_LINK_EXE%". No files renamed. 1>&2
+endlocal & exit /b 1
 :: ============================================================================
 :: ============================================================================ REPAIR_MS_LINKER END
 

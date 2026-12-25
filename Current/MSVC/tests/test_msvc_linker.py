@@ -1,7 +1,8 @@
-"""Exercise the linker check in a disposable launcher directory."""
+"""Exercise verification, repair and re-verification through the actual CMD entry point."""
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -10,92 +11,145 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_launcher_copies_and_activation_order():
+def test_helper_copies_and_launcher_order():
     script = (ROOT / "msbuild.bat").read_bytes()
     assert script == (ROOT / "pyenv/msbuild.bat").read_bytes()
-    guard = script.decode().replace("\r\n", "\n").split("\n:VERIFY_MS_LINKER\n", 1)[1]
-    detection = guard.index('for /d %%D in ("%~dp0*")')
-    check = guard.index('if /i not "!EXPECTED_LINK!"=="!MSYS_LINK!"')
-    assert detection < guard.index("if not defined __CONDA_PREFIX") < check
-    assert 'exit /b 1' in guard[check:guard.index('ren "%MSYS_LINK%"')]
     launcher = (ROOT / "pyenv/conda_far.bat").read_text()
-    before, after = launcher.split("Activating Conda PREFIX", 1)
     check = 'call "%~dp0msbuild.bat"'
-    assert check in before and check in after
-    assert after.index(check) < after.index("python.exe --version")
+    assert launcher.count(check) == 1
+    assert launcher.index(check) < launcher.index('call "%CONDA_BAT%" activate')
+
+
+def test_preflight_has_no_environment_dump_or_archive_dependency():
+    source = (ROOT / "msbuild.bat").read_text()
+    assert not re.search(r"^\s*set\s*$", source, re.I | re.M)
+    assert "tar.exe" not in source.lower()
 
 
 @pytest.fixture
 def linker_probe(tmp_path):
-    if os.name != "nt" or not shutil.which("cl.exe") or not shutil.which("link.exe"):
+    if os.name != "nt" or not shutil.which("cl.exe"):
         pytest.skip("requires an MSVC developer prompt")
+    tools = Path(shutil.which("cl.exe")).parent
+    assert (tools / "link.exe").is_file()
+    system = Path(os.environ["SystemRoot"]) / "System32"
     launcher = tmp_path / "local installation"
     launcher.mkdir()
-    probe = launcher / "probe.bat"
-    source = (ROOT / "msbuild.bat").read_text()
-    probe.write_text(
-        '@echo off\nsetlocal EnableDelayedExpansion\n'
-        'call :WHERE_CLI "cl.exe" CL\nset "CC=!CLIPATH!"\n'
-        'call :WHERE_CLI "link.exe" LINK\n'
-        'call :VERIFY_MS_LINKER "!CC!" "!CLIPATH!"\nexit /b !errorlevel!\n'
-        + source[source.index("\n:WHERE_CLI\n"):]
-    )
+    probe = launcher / "msbuild.bat"
+    shutil.copy2(ROOT / "msbuild.bat", probe)
+    work = tmp_path / "unrelated"
+    work.mkdir()
     prefix = launcher / "Anaconda"
     prefix.with_suffix(".bat").touch()
     local = prefix / "Library/usr/bin/link.exe"
     local.parent.mkdir(parents=True)
-    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/where.exe", local)
+    shutil.copyfile(system / "where.exe", local)
+    # A leaked _LINK_EXE from the caller must never become the rename target.
+    decoy = tmp_path / "link.exe"
+    decoy.write_bytes(b"unrelated")
 
-    def run(marker="", active=None):
-        env = dict(os.environ, __CONDA_PREFIX=str(marker), CONDA_PREFIX="")
-        if active:
-            env.update(CONDA_PREFIX=str(active), PATH=str(active / "Library/usr/bin") + ";" + env["PATH"])
-        return subprocess.run(
-            f'cmd.exe /d /s /c ""{probe}""', cwd=tmp_path, env=env, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20,
+    def run(marker="", active=None, first=None, fallback=None):
+        paths = []
+        if first:
+            paths.append(first)
+        elif active:
+            paths.append(active / "Library/usr/bin")
+        if fallback:
+            paths.append(fallback)
+        paths.extend([tools, system])
+        env = dict(os.environ, PATH=os.pathsep.join(map(str, paths)),
+                   __CONDA_PREFIX=str(marker), CONDA_PREFIX=str(active or ""),
+                   _LINK_EXE=str(decoy), LINKER_TEST_SENTINEL="never-print-this-value",
+                   VSINSTALLDIR=str(launcher), VCINSTALLDIR=str(tools),
+                   VISUALSTUDIOVERSION="17.0", VSCMD_ARG_TGT_ARCH="x64",
+                   USE_ICU="0", NO_COLOR="1")
+        result = subprocess.run(
+            f'"{env["COMSPEC"]}" /d /e:on /v:on /s /c ""{probe}""',
+            cwd=work, env=env, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=30,
         )
+        assert decoy.read_bytes() == b"unrelated"
+        assert "never-print-this-value" not in result.stdout
+        return result
 
     return prefix, local, run
 
 
 def test_independent_discovery_warns_without_marker(linker_probe):
     _, local, run = linker_probe
+    original = local.read_bytes()
     result = run()
     assert result.returncode == 0, result.stdout
     assert "__CONDA_PREFIX is not defined" in result.stdout and str(local) in result.stdout
-    assert local.exists()
+    assert local.read_bytes() == original and not local.with_name("link_.exe").exists()
 
 
-def test_marker_must_match_detected_linker(linker_probe, tmp_path):
-    _, local, run = linker_probe
-    wrong = tmp_path / "inconsistent-marker"
-    candidate = wrong / "Library/usr/bin/link.exe"
-    candidate.parent.mkdir(parents=True)
-    candidate.write_bytes(b"untouched")
+def test_marker_must_match_detected_linker(linker_probe):
+    prefix, local, run = linker_probe
+    # A prefix of the right name passes a substring check. No second env is needed.
+    wrong = prefix.with_name("Ana")
+    expected = wrong / "Library/usr/bin/link.exe"
     original = local.read_bytes()
-    result = run(wrong)
+    backup = local.with_name("link_.exe")
+    backup.write_bytes(b"previous")
+    result = run(marker=wrong)
     assert result.returncode != 0 and "__CONDA_PREFIX linker mismatch" in result.stdout
-    assert str(local) in result.stdout and str(candidate) in result.stdout
-    assert local.read_bytes() == original and candidate.read_bytes() == b"untouched"
-    assert not local.with_name("link_.exe").exists()
+    assert str(local) in result.stdout and str(expected) in result.stdout
+    assert local.read_bytes() == original and backup.read_bytes() == b"previous"
 
 
-@pytest.mark.parametrize("active", [False, True])
-def test_repair_preserves_backup_and_rechecks_path(linker_probe, active):
+@pytest.mark.parametrize("mode", ["before", "active", "active-with-marker"])
+def test_repair_replaces_backup_and_rechecks_path(linker_probe, mode):
     prefix, local, run = linker_probe
     original = local.read_bytes()
     backup = local.with_name("link_.exe")
     backup.write_bytes(b"previous")
-    result = run(prefix, prefix if active else None)
+    marker = "" if mode == "active" else prefix.as_posix().swapcase()
+    result = run(marker, active=None if mode == "before" else prefix)
     assert result.returncode == 0, result.stdout
     assert "Verified Microsoft linker after rename" in result.stdout
-    assert not local.exists() and backup.read_bytes() == b"previous"
-    assert local.with_name("link_1.exe").read_bytes() == original
+    assert not local.exists() and backup.read_bytes() == original
+    assert not local.with_name("link_1.exe").exists()
 
 
-def test_active_nonlocal_collision_fails(linker_probe):
+@pytest.mark.parametrize("case", ["no-bootstrap", "wrong-tool", "outside"])
+def test_unmanaged_linker_is_untouched(linker_probe, tmp_path, case):
     prefix, local, run = linker_probe
-    prefix.with_suffix(".bat").unlink()
-    result = run(active=prefix)
+    if case == "no-bootstrap":
+        prefix.with_suffix(".bat").unlink()
+    elif case == "wrong-tool":
+        local = prefix.parent / "tools/link.exe"
+    else:
+        prefix = tmp_path / "external"
+        prefix.with_suffix(".bat").touch()
+        local = prefix / "Library/usr/bin/link.exe"
+    if not local.exists():
+        local.parent.mkdir(parents=True)
+        shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/where.exe", local)
+    original = local.read_bytes()
+    result = run(active=prefix, first=local.parent)
     assert result.returncode != 0 and "No files renamed" in result.stdout
-    assert local.exists()
+    assert local.read_bytes() == original and not local.with_name("link_.exe").exists()
+
+
+def test_driver_recognizes_active_bundled_environment(linker_probe):
+    prefix, local, run = linker_probe
+    nested = prefix.parent / "pyenv" / prefix.name
+    nested.parent.mkdir()
+    prefix.with_suffix(".bat").rename(nested.with_suffix(".bat"))
+    prefix.rename(nested)
+    detected = nested / local.relative_to(prefix)
+    result = run(active=nested)
+    assert result.returncode == 0, result.stdout
+    assert not detected.exists() and detected.with_name("link_.exe").is_file()
+
+
+def test_recheck_rejects_another_shadowing_tool(linker_probe, tmp_path):
+    prefix, local, run = linker_probe
+    other = tmp_path / "tools/link.exe"
+    other.parent.mkdir()
+    shutil.copyfile(local, other)
+    result = run(active=prefix, fallback=other.parent)
+    assert result.returncode != 0 and str(other) in result.stdout
+    assert not local.exists() and local.with_name("link_.exe").is_file()
+    assert other.exists() and not other.with_name("link_.exe").exists()
