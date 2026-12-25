@@ -111,11 +111,10 @@ if "%USE_EXTRAS%"=="1" (
 
 call :SQLITE_BUILD %*
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :COLLECT_BINARIES %*
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :COLLECT_BINARIES
 
 echo:
-echo %OKOK% Completed SQLite build.
+echo %OKOK% Completed SQLite built.
 echo:
 endlocal && exit /b 0
 :: ============================================================================
@@ -834,13 +833,21 @@ exit /b 0
 set "SECTION=COLLECT_BINARIES"
 
 echo ========== Collecting binaries ===========
-set "ICU_RUNTIME=-"
-set "ZLIB_RUNTIME=-"
-if "%USE_ICU%"=="1" set "ICU_RUNTIME=%ICUBINDIR%"
-if "%USE_ZLIB%"=="1" set "ZLIB_RUNTIME=%ZLIBDIR%"
-"%TCLSH_CMD%" "%TOOLDIR%\collect_artifacts.tcl" "%OUT%" "%ICU_RUNTIME%" "%ZLIB_RUNTIME%" %*
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-echo ---------- Copied binaries -----------
+del /Q "%BINDIR%\*" 2>nul
+if exist "%BUILDDIR%\sqlite3.dll"    copy /Y "%BUILDDIR%\sqlite3.dll"    "%BINDIR%"
+if exist "%BUILDDIR%\sqlite3.exe"    copy /Y "%BUILDDIR%\sqlite3.exe"    "%BINDIR%"
+if exist "%BUILDDIR%\sqlite3.def"    copy /Y "%BUILDDIR%\sqlite3.def"    "%LIBDIR_IMPORT%"
+if exist "%BUILDDIR%\sqlite3.lib"    copy /Y "%BUILDDIR%\sqlite3.lib"    "%LIBDIR_IMPORT%"
+if exist "%BUILDDIR%\libsqlite3.lib" copy /Y "%BUILDDIR%\libsqlite3.lib" "%LIBDIR_STATIC%"
+copy /Y "%BUILDDIR%\sqlite3*.h" "%INCDIR%"
+if "%USE_ICU%"=="1" (copy /Y "%ICUBINDIR%\icu*.dll" "%BINDIR%")
+if "%USE_ZLIB%"=="1" (if exist "%ZLIBDIR%\zlib1.dll" copy /Y "%ZLIBDIR%\zlib1.dll" "%BINDIR%")
+echo ---------- Copied  binaries -----------
+
+echo:
+echo %INFO% ~~~~~ %SECTION% ~~~~~
+echo --------------------------------------------------------------------------------
+echo:
 exit /b 0
 :: ============================================================================
 :: ============================================================================ COLLECT_BINARIES  END
