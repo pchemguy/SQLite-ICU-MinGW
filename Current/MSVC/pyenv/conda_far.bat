@@ -34,7 +34,7 @@
 ::      4. Calls the sibling msbuild.bat when present to check MSVC and the
 ::         resolved linker. A failed check stops activation.
 ::      5. On checker success, sets DISTUTILS_USE_SDK=1 for setuptools.
-::      6. Activates the target prefix and verifies Python.
+::      6. Activates the target prefix, rechecks MSVC if present and verifies Python.
 ::      7. Calls each sibling config_*.bat in turn.
 ::      8. Starts FAR Manager if available, or leaves the user in a prepared
 ::         cmd.exe session.
@@ -199,6 +199,17 @@ if not exist "!CONDA_PREFIX!\python.exe" (
     echo %ERROR% Conda environment activation failed - Python "!CONDA_PREFIX!\python.exe" not found. Aborting...
     set "FINAL_EXIT_CODE=1"
     goto :CLEANUP
+)
+
+rem Activation prepends Conda paths. Verify the effective compiler and linker.
+if exist "%~dp0msbuild.bat" (
+    call "%~dp0msbuild.bat"
+    if not "!ERRORLEVEL!"=="0" (
+        set "FINAL_EXIT_CODE=!ERRORLEVEL!"
+        echo %ERROR% MSBuild verification failed after activation.
+        goto :CLEANUP
+    )
+    call :COLOR_SCHEME
 )
 
 set "PYTHON_VERSION="
