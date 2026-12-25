@@ -159,8 +159,6 @@ Use `sqlite_msbuild.bat [NMAKE_TARGET_OR_OPTION ...]`. Ordinary arguments go to 
 
 **Collection is best effort.** `:COLLECT_BINARIES` clears files directly under `out\bin` before copying available products. It does not clear the include or library directories, so older files can remain there. The collector returns success even if an expected artifact is absent or a copy fails. Exit `0` is **not** a guarantee of a complete or current distribution. Check the files required by your consumer. Do not keep unrelated files in `out\bin`.
 
-The [standalone Tcl collector](tool/collect_artifacts.tcl) has its own [tests](tests/test_msvc_artifacts.py). The driver uses its inline `:COLLECT_BINARIES` routine.
-
 #### Static library vs. import library
 
 | How the client uses SQLite | Link-time input | Runtime consequence |
