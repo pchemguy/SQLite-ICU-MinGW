@@ -407,32 +407,17 @@ set "MSYS_LINK_EXE=%~f1"
 :: conda_far has already selected the local environment. Compare the complete
 :: path with the detected candidate before touching either executable.
 
-if not defined __CONDA_PREFIX goto :CHECK_ACTIVE_MSYS_LINK
-set "PREFIX=%__CONDA_PREFIX:/=\%"
-for %%F in ("%PREFIX%\Library\usr\bin\link.exe") do set "EXPECTED_LINK=%%~fF"
-if /i not "%MSYS_LINK_EXE%"=="%EXPECTED_LINK%" (
-    echo %ERROR% MSBuild: __CONDA_PREFIX linker mismatch. No files renamed. 1>&2
-    echo %INFO% Expected "%EXPECTED_LINK%", detected "%MSYS_LINK_EXE%". 1>&2
-    exit /b 1
+if defined __CONDA_PREFIX (
+    for %%F in ("%__CONDA_PREFIX%\Library\usr\bin\link.exe") do (
+        set "EXPECTED_LINK=%%~fF"
+    )
+    if /i not "%MSYS_LINK_EXE%"=="!EXPECTED_LINK!" (
+        echo %ERROR% MSBuild: __CONDA_PREFIX linker mismatch. No files renamed.
+        echo %INFO% Expected "!EXPECTED_LINK!".
+        echo %INFO% Detected "%MSYS_LINK_EXE%".
+        exit /b 1
+    )
 )
-goto :RENAME_MSYS_LINK
-
-:CHECK_ACTIVE_MSYS_LINK
-:: With no launcher marker, only repair the active local bootstrap install.
-:: The build driver can run from the parent of the bundled pyenv directory.
-
-if not defined CONDA_PREFIX goto :UNMANAGED_LINK
-set "PREFIX=%CONDA_PREFIX:/=\%"
-for %%D in ("%PREFIX%\.") do set "PREFIX=%%~fD"
-if /i not "%MSYS_LINK_EXE%"=="%PREFIX%\Library\usr\bin\link.exe" goto :UNMANAGED_LINK
-if not exist "%PREFIX%.bat" goto :UNMANAGED_LINK
-for %%D in ("%PREFIX%") do set "PARENT=%%~dpD"
-if /i not "%PARENT%"=="%~dp0" if /i not "%PARENT%"=="%~dp0pyenv\" goto :UNMANAGED_LINK
-
-:RENAME_MSYS_LINK
-if not exist "%MSYS_LINK_EXE%" goto :UNMANAGED_LINK
-if exist "%MSYS_LINK_EXE%\" goto :UNMANAGED_LINK
-if exist "%~dp1link_.exe\" goto :UNMANAGED_LINK
 
 echo %WARN% Renaming offending linker "%MSYS_LINK_EXE%" to link_.exe.
 if exist "%~dp1link_.exe" (
@@ -447,10 +432,6 @@ ren "%MSYS_LINK_EXE%" "link_.exe" || (
     exit /b 1
 )
 endlocal & exit /b 0
-
-:UNMANAGED_LINK
-echo %ERROR% MSBuild: Refusing automatic repair of "%MSYS_LINK_EXE%". No files renamed. 1>&2
-endlocal & exit /b 1
 :: ============================================================================
 :: ============================================================================ REPAIR_MS_LINKER END
 
