@@ -48,11 +48,13 @@ Exit status:
 * ``1`` — ``--check`` found missing or stale output;
 * ``2`` — invocation, parsing, validation, generation, or I/O failure.
 
-Typical Windows invocation::
+Optional ctypes example from a SQLiteExtensionTemplate checkout::
 
     python tool/generate_test_api.py ^
       --source src/alphabet.c ^
-      --ctypes pytestenv/src/pytestenv/_native_generated.py ^
+      --ctypes out/_native_generated.py ^
+      --marker ALPHABET_TEST_API ^
+      --clang-arg=-Iout/include ^
       --msvc-env ^
       --clang-arg=-x ^
       --clang-arg=c ^
@@ -61,7 +63,8 @@ Typical Windows invocation::
       --clang-arg=-fms-extensions ^
       --clang-arg=-fms-compatibility ^
       --clang-arg=-DSQLITE_CORE ^
-      --clang-arg=-DPYTEST_C_API
+      --clang-arg=-DALPHABET_TEST ^
+      --clang-arg=-DALPHABET_BUILD_LIB
 
 The module is both executable and importable. Importing it exposes the parsing,
 normalization, validation, rendering, and file-management procedures for direct

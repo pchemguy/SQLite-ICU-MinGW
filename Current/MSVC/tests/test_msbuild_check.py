@@ -43,13 +43,12 @@ def preflight(tmp_path, link_probe):
     shutil.copyfile(link_probe, tmp_path / "link.exe")
     windows = tmp_path / "Windows"
     (windows / "System32").mkdir(parents=True)
-    (windows / "System32" / "tar.exe").touch()
 
     def run(**settings):
         env = os.environ.copy()
         env.update(PATH=str(tmp_path), WINDIR=str(windows), VSINSTALLDIR=str(tmp_path), VCINSTALLDIR=str(tmp_path),
                    VISUALSTUDIOVERSION="17.0", VSCMD_ARG_TGT_ARCH="x64", USE_ICU="0",
-                   CONDA_PREFIX="", NO_COLOR="1")
+                   CONDA_PREFIX="", __CONDA_PREFIX="", NO_COLOR="1")
         env.update(settings)
         return subprocess.run(f'"{env["COMSPEC"]}" /d /v:on /s /c ""{STOCK / "msbuild.bat"}""',
                               env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20)
@@ -66,7 +65,7 @@ def test_target_and_optional_tcl(preflight, arch):
         assert "VSCMD_ARG_TGT_ARCH" in result.stdout
 
 
-@pytest.mark.parametrize("missing", ["curl.exe", "lib.exe", "dumpbin.exe", "link.exe", "Windows/System32/tar.exe"])
+@pytest.mark.parametrize("missing", ["curl.exe", "lib.exe", "dumpbin.exe", "link.exe"])
 def test_missing_required_tool(preflight, tmp_path, missing):
     (tmp_path / missing).unlink()
     result = preflight()

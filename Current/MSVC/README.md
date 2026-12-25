@@ -468,8 +468,7 @@ The same checks run after activation or reuse, including on a fully cached build
 | `dumpbin.exe` | Reads ICU DLL machine types during verification and lists static-library symbols during export generation. |
 | `curl.exe` | Downloads sources on a cache miss. |
 | `link.exe` | Links the DLL and shell. The resolved executable must identify as the Microsoft Incremental Linker. The helper compares its location with the active `cl.exe` toolset and detects common MSYS/Git/Conda linker collisions. |
-| Linker collision recovery | For the supported local Conda/MSYS layout, the helper may rename the conflicting `Library\usr\bin\link.exe` to `link_.exe`, resolve `link.exe` again, and require the recovered linker to be the Microsoft linker from the compiler directory. Unsupported collisions fail with guidance for manual resolution. |
-| Windows tar | The default extractor uses `%windir%\System32\tar.exe`. Preflight requires that file even when you [use 7-Zip](#switching-to-7-zip) for extraction. Another `tar.exe` on `PATH` does not satisfy the check. |
+| Linker collision recovery | The helper verifies the target before replacing any previous `link_.exe` and checks the recovered Microsoft linker against the active compiler directory. |
 | External Tcl | `tclsh.exe` on `PATH` is reported if present. Its absence is a **warning**, not an error. The harness sets `TCLSH_CMD` to `out\build\jimsh0.exe` to run its Tcl source-preparation tools. It does not search `TCL_HOME` or modify `PATH` to locate Tcl. |
 | Conda ICU (`USE_ICU=1`) | `CONDA_PREFIX` must be set, and `Library\bin` must contain a versioned `icuuc<digits>.dll`. `dumpbin /headers` checks each matching DLL’s PE machine code (`14C` for x86 and `8664` for x64). A missing, unreadable, or mismatched DLL fails verification. A match is printed with its path, machine, and target. This check also runs when the staged ICU tree already exists. |
 
@@ -477,7 +476,17 @@ The same checks run after activation or reuse, including on a fully cached build
 
 The [Conda environment scripts](pyenv/), [harness tests](#harness-tests), and [Python DLL-path diagnostic](tool/sqlite3_dll_path.py) run separately from the SQLite build.
 
-The [bootstrap script](pyenv/Anaconda.bat) downloads the `win-64` Micromamba executable. Before activating Conda, [conda_far.bat](pyenv/conda_far.bat) calls its sibling `pyenv\msbuild.bat` to verify the MSVC toolchain and resolved linker. On success, the launcher sets `DISTUTILS_USE_SDK=1` for setuptools. The SQLite harness itself does not install Conda, ICU, Visual Studio, or Build Tools.
+The [bootstrap script](pyenv/Anaconda.bat) downloads the `win-64` Micromamba executable. After successful MSVC verification, `conda_far.bat` sets `DISTUTILS_USE_SDK=1` for setuptools. The SQLite harness itself does not install Conda, ICU, Visual Studio, or Build Tools.
+
+[sqlite_msbuild.bat](sqlite_msbuild.bat) calls the [root helper](msbuild.bat). Before activating Conda, [conda_far.bat](pyenv/conda_far.bat) calls [pyenv/msbuild.bat](pyenv/msbuild.bat). Both helpers require the Microsoft linker beside the active `cl.exe`.
+
+Each helper checks its own directory for a bootstrap script `<name>.bat` and a matching `<name>\Library\usr\bin\link.exe`. This search is independent of the working directory and `__CONDA_PREFIX`. The root helper does not descend into `pyenv`. The helper in `pyenv` finds the bundled `Anaconda` installation beside `Anaconda.bat`.
+
+Only `conda_far.bat` sets `__CONDA_PREFIX`. With this marker, the complete linker path under the selected prefix must match the detected path before repair. A mismatch reports both paths and stops the build.
+
+Without the marker, the helper warns about a dormant local conflict and leaves the file untouched when the Microsoft linker is active. If a conflicting linker takes precedence on `PATH`, its full path must match the local linker discovered by the invoked helper. Otherwise the build stops without renaming any files.
+
+Repair deletes any existing `link_.exe` and renames the validated `link.exe` to `link_.exe`. The helper then resolves `link.exe` again and checks its directory and Microsoft signature. Use `where.exe cl.exe` and `where.exe link.exe` to inspect resolution.
 
 ### Downloads and cache
 
@@ -511,7 +520,7 @@ The harness removes old `out\stdout.log` and `out\stderr.log` during setup. Neit
 
 ### `extract_archive.bat` walkthrough
 
-[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected on-disk path under `DST` of a file or directory from the archive, not the interruption marker. When a distribution ships inside a version-suffixed top-level directory, the caller supplies the unversioned directory name in `FLAG` without having to know the release version.
+[`extract_archive.bat`](extract_archive.bat) takes `"NAME" "FLAG" "SRC" "DST"`. `NAME` labels console messages. `FLAG` is the expected on-disk path under `DST` of a file or directory from the archive, not the interruption marker. When a distribution ships inside a version-suffixed top-level directory, the caller supplies the unversioned directory name in `FLAG` without having to know the release version. The default extractor checks `%windir%\System32\tar.exe` when extraction is needed.
 
 1. **Check for reuse.** The archive file (`SRC`) and destination directory (`DST`) must exist, even on a rerun. If `FLAG` exists and `DST\<archive-name>.part` does not, return success without invoking tar. If the marker exists, retry even if `FLAG` is already present.
 2. **Find the container name.** Take the path of `FLAG` relative to `DST`, append `*` to its first component only, and pass that glob to Windows `tar -tf`. The helper creates or reuses the interruption marker to hold the listing. The matched path reveals the actual top-level directory name, including any version suffix. No match is an error. Use an archive with one matching root. The glob neither validates a version nor rejects ambiguous matches.
@@ -985,6 +994,7 @@ The [pytest configuration](tests/pytest.ini) and [conftest.py](tests/conftest.py
 | What you want to verify | How to check it |
 |---|---|
 | Harness behavior | The pytest suite exercises download caching with a loopback HTTP server, archive staging with local fixtures, environment checks, and project-hook selection. Run `pytest -q -rs test_msbuild_check.py test_dependency_staging.py -k "discovery or icu or 7z or import_library"` for the inherited `DIRCMD`, extraction and import-library cases. The failure fixtures use MSVC to build a small stand-in executable. Verify your own DLL with a linked client. |
+| MSVC linker recovery | Run `python -m pytest -q -rs test_msvc_linker.py` in a developer prompt. The tests run both helpers from an unrelated directory and exercise each helper's search scope, a mismatched launcher path, backup replacement, refusal of unmanaged linkers and a failed recheck. |
 | Source preparation in CMD | `pytest -q -rs test_dependency_staging.py -k "stock_stage or stage_pairs or reports_silent_exit or bad_working_directory"` exercises the stock source list, ordinary and negative exit codes, and directory failures. The short fixtures run with Jim or Tcl. The failure cases simulate ordinary errors, stack overflow and access violation. |
 | Stock sources with bootstrap Jim | Run `pytest -q -rs test_dependency_staging.py::test_stock_stage_cached_bootstrap`. This test runs the stock batch stage twice on disposable copies of the 15 actual `ext/misc` modules. It checks the registrations, source integrity and identical staged output with `DIRCMD` cleared and with `/s /l` inherited. It requires `out\build\jimsh0.exe` and either `out\cache\sqlite.zip` or `out\sqlite\ext\misc`. Missing prerequisites produce an explicit skip. No network access or full rebuild is needed. |
 | Static hook interface | The portable checks in [test_vec1.py](tests/test_vec1.py) cover both NMake calls, the dispatcher flag, and the Vec1 prerequisites. On Windows, `pytest -q test_vec1.py -k native_vec1_hook` runs the hook in CMD with Jim or Tcl. It checks the x64 default, scalar override, and disabled mode, including preservation of existing `TLIBS` and `STATIC_RULES` entries. These hook checks need neither the SQLite ZIP nor a compiler. |
