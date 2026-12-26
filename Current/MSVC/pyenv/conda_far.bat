@@ -48,6 +48,10 @@
 ::      - Colorized output can be disabled by defining NOCOLOR=1 or NO_COLOR=1.
 :: ============================================================================
 
+:: ============================================================================ MAIN BEGIN
+:: ============================================================================
+:MAIN
+
 set "FINAL_EXIT_CODE=0"
 set "EXIT_STATUS=1"
 
@@ -277,6 +281,7 @@ set "_FARMANAGER="
 goto :CLEANUP
 
 :START_CMD_SHELL
+
 echo %WARN% FAR Manager (far.bat / far.exe) not found on PATH. Opening interactive cmd.exe session...
 call :CLEAR_VARS
 cmd.exe /E:ON /V:ON /K cd /d "%CONDA_PREFIX%"
@@ -284,6 +289,7 @@ set "FINAL_EXIT_CODE=%ERRORLEVEL%"
 goto :CLEANUP
 
 :RUN_CLI
+
 echo %INFO% Running "!_ARG_CLI!"
 set "_RUN_CMD=%_ARG_CLI%"
 call :CLEAR_VARS
@@ -294,36 +300,24 @@ if not "%FINAL_EXIT_CODE%"=="0" (
     call :COLOR_SCHEME
     echo %ERROR% CLI command failed with exit code %FINAL_EXIT_CODE%.
 )
-goto :CLEANUP
+
+:CLEANUP
+:: --- Clean up; prefer as the primary script exit point ---
+:: To exit script, set FINAL_EXIT_CODE and goto CLEANUP
+
+call :CLEAR_VARS
+
+:MAIN_EXIT
+
+if not defined FINAL_EXIT_CODE set "FINAL_EXIT_CODE=0"
+set "FINAL_EXIT_CODE=" & exit /b %FINAL_EXIT_CODE%
 :: ============================================================================
-:: ============================================================================
-:: ============================================================================
+:: ============================================================================ MAIN END
 
 
-:: ============================================================================ COLOR_SCHEME BEGIN
 :: ============================================================================
-:COLOR_SCHEME
-:: ---------------------------------------------------------------------
-:: Color Scheme (with NOCOLOR fallback)
-:: ---------------------------------------------------------------------
-
-if defined _ARG_NOCOLOR set "NOCOLOR=1"
-if defined NO_COLOR set "NOCOLOR=1"
-if defined NOCOLOR (
-    set  "INFO= [INFO]  "
-    set  "OKOK= [-OK-]  "
-    set  "WARN= [WARN]  "
-    set "ERROR= [ERROR] "
-) else (
-    set  "INFO=[100;92m [INFO]  [0m"
-    set  "OKOK=[103;94m [-OK-]  [0m"
-    set  "WARN=[106;35m [WARN]  [0m"
-    set "ERROR=[105;34m [ERROR] [0m"
-)
-
-exit /b 0
 :: ============================================================================
-:: ============================================================================ COLOR_SCHEME END
+:: ============================================================================
 
 
 :: ============================================================================ PARSE_ARGS BEGIN
@@ -413,6 +407,7 @@ shift
 goto :PARSE_NEXT_ARG
 
 :VALIDATE_ARG_CLI
+
 if not defined _ARG_CLI (
     echo %ERROR% CLI argument cannot be empty. Aborting...
     set "__ARG1="
@@ -433,20 +428,17 @@ exit /b 0
 :: ============================================================================ PARSE_ARGS END
 
 
-:: ============================================================================ CLEANUP BEGIN
+:: ============================================================================ CLEAR_VARS BEGIN
 :: ============================================================================
-:: --- Clean up; prefer as the primary script exit point ---
-:: To exit script, set FINAL_EXIT_CODE and goto CLEANUP
-:: Note: CONDA_BAT and MAMBA_BAT are preserved for callers such as Anaconda.bat,
-:: and _CACHE is preserved when /cache or /preactivate is used.
-
-:CLEANUP
-call :CLEAR_VARS
-if not defined FINAL_EXIT_CODE set "FINAL_EXIT_CODE=0"
-set "FINAL_EXIT_CODE=" & exit /b %FINAL_EXIT_CODE%
-
 :CLEAR_VARS
+:: --------------------------------------------------------
+:: Note:
+::     - CONDA_BAT and MAMBA_BAT are preserved for callers such as Anaconda.bat,
+::     - clear _CACHE when /preactivate is not used.
+:: --------------------------------------------------------
+
 if not defined _ARG_CACHE if not defined _ARG_PREACTIVATE set "_CACHE="
+
 set "_ARGS="
 set "_ARG_BATCH="
 set "_ARG_PREACTIVATE="
@@ -460,8 +452,8 @@ set "_CONDA_EXE="
 set "_CONDA_ROOT="
 set "__CONDA_PREFIX="
 set "_DUMMY="
-set "SRC="
-set "DST="
+set "_SRC="
+set "_DST="
 set "DELAYED_EXPANSION="
 set  "INFO="
 set  "OKOK="
@@ -470,7 +462,7 @@ set "ERROR="
 set "EXIT_STATUS="
 exit /b 0
 :: ============================================================================
-:: ============================================================================ CLEANUP END
+:: ============================================================================ CLEAR_VARS END
 
 
 :: ============================================================================ CACHE_DIR BEGIN
@@ -479,6 +471,7 @@ exit /b 0
 :: --------------------------------------------------------
 :: Temp directory
 :: --------------------------------------------------------
+
 echo:
 if exist "%~d0\Temp" (
     set "TEMP=%~d0\Temp"
@@ -514,6 +507,7 @@ if exist "%~d0\CACHE" (
 :: --------------------------------------------------------
 :: Verify file system access
 :: --------------------------------------------------------
+
 set "_DUMMY=%_CACHE%\$$$_DELETEME_ACCESS_CHECK_$$$"
 if exist "%_DUMMY%" (
     rmdir /Q /S "%_DUMMY%"
@@ -598,51 +592,51 @@ echo %INFO% CONDA_PKGS_DIRS          directory: "%CONDA_PKGS_DIRS%".
 echo %INFO% PIP_CACHE_DIR            directory: "%PIP_CACHE_DIR%".
 echo %INFO% UV_CACHE_DIR             directory: "%UV_CACHE_DIR%".
 
-set "SRC=%PIP_CACHE_DIR%"
-set "DST=%LOCALAPPDATA%\pip"
-if not exist "%DST%" (
-    mkdir "%DST%"
+set "_SRC=%PIP_CACHE_DIR%"
+set "_DST=%LOCALAPPDATA%\pip"
+if not exist "%_DST%" (
+    mkdir "%_DST%"
     if not "!ERRORLEVEL!"=="0" (
-        echo %ERROR% Failed to create "%DST%".
+        echo %ERROR% Failed to create "%_DST%".
         exit /b 1
     )
 )
-if exist "%DST%\cache" (
-    rmdir /S /Q "%DST%\cache"
+if exist "%_DST%\cache" (
+    rmdir /S /Q "%_DST%\cache"
     if not "!ERRORLEVEL!"=="0" (
-        echo %ERROR% Failed to remove existing "%DST%\cache".
+        echo %ERROR% Failed to remove existing "%_DST%\cache".
         exit /b 1
     )
 )
-mklink /j "%DST%\cache" "%SRC%" >nul
+mklink /j "%_DST%\cache" "%_SRC%" >nul
 if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% Failed to create directory junction "%DST%\cache" -^> "%SRC%".
+    echo %ERROR% Failed to create directory junction "%_DST%\cache" -^> "%_SRC%".
     exit /b 1
 )
-echo %INFO% Profile pip cache dir is linked: "%DST%\cache".
+echo %INFO% Profile pip cache dir is linked: "%_DST%\cache".
 
-set "SRC=%UV_CACHE_DIR%"
-set "DST=%LOCALAPPDATA%\uv"
-if not exist "%DST%" (
-    mkdir "%DST%"
+set "_SRC=%UV_CACHE_DIR%"
+set "_DST=%LOCALAPPDATA%\uv"
+if not exist "%_DST%" (
+    mkdir "%_DST%"
     if not "!ERRORLEVEL!"=="0" (
-        echo %ERROR% Failed to create "%DST%".
+        echo %ERROR% Failed to create "%_DST%".
         exit /b 1
     )
 )
-if exist "%DST%\cache" (
-    rmdir /S /Q "%DST%\cache"
+if exist "%_DST%\cache" (
+    rmdir /S /Q "%_DST%\cache"
     if not "!ERRORLEVEL!"=="0" (
-        echo %ERROR% Failed to remove existing "%DST%\cache".
+        echo %ERROR% Failed to remove existing "%_DST%\cache".
         exit /b 1
     )
 )
-mklink /j "%DST%\cache" "%SRC%" >nul
+mklink /j "%_DST%\cache" "%_SRC%" >nul
 if not "%ERRORLEVEL%"=="0" (
-    echo %ERROR% Failed to create directory junction "%DST%\cache" -^> "%SRC%".
+    echo %ERROR% Failed to create directory junction "%_DST%\cache" -^> "%_SRC%".
     exit /b 1
 )
-echo %INFO% Profile uv cache dir is linked: "%DST%\cache".
+echo %INFO% Profile uv cache dir is linked: "%_DST%\cache".
 
 :: --------------------------------------------------------
 :: Git
@@ -870,3 +864,29 @@ set "_PYTHON="
 exit /b 1
 :: ============================================================================
 :: ============================================================================ NO_ROOT_ENVIRONMENT END
+
+
+:: ============================================================================ COLOR_SCHEME BEGIN
+:: ============================================================================
+:COLOR_SCHEME
+:: ---------------------------------------------------------------------
+:: Color Scheme (with NOCOLOR fallback)
+:: ---------------------------------------------------------------------
+
+if defined _ARG_NOCOLOR set "NOCOLOR=1"
+if defined NO_COLOR set "NOCOLOR=1"
+if defined NOCOLOR (
+    set  "INFO= [INFO]  "
+    set  "OKOK= [-OK-]  "
+    set  "WARN= [WARN]  "
+    set "ERROR= [ERROR] "
+) else (
+    set  "INFO=[100;92m [INFO]  [0m"
+    set  "OKOK=[103;94m [-OK-]  [0m"
+    set  "WARN=[106;35m [WARN]  [0m"
+    set "ERROR=[105;34m [ERROR] [0m"
+)
+
+exit /b 0
+:: ============================================================================
+:: ============================================================================ COLOR_SCHEME END

@@ -427,7 +427,7 @@ if /i not "%MSYS_LINK_EXE%"=="%EXPECTED_LINK%" (
     exit /b 1
 )
 
-echo %WARN% Renaming offending linker "%MSYS_LINK_EXE%" to link_.exe.
+echo %WARN% Renaming offending link.exe "%MSYS_LINK_EXE%" to link_.exe.
 if exist "%~dp1link_.exe" (
     del /q "%~dp1link_.exe"
     if exist "%~dp1link_.exe" (
@@ -450,9 +450,21 @@ endlocal & exit /b 0
 
 setlocal
 set "DIRCMD="
+
+set "VALID_ENV="
+if exist "%~dp0sqlite_msbuild.bat" if not exist "%~dp0conda_far.bat" (
+    set "VALID_ENV=1"
+    echo %INFO% Processing USE_ICU=1.
+)
+if not "%VALID_ENV%"=="1" (
+    echo %ERROR% USE_ICU=1, but either sqlite_msbuild.bat is not found or conda_far.bat is found.
+    echo %WARN% Execute caller from a proper clean environment.
+    endlocal & exit /b 1
+)
+
 if not defined CONDA_PREFIX (
     echo %ERROR% USE_ICU=1 requires CONDA_PREFIX pointing to an active Conda environment.
-    exit /b 1
+    endlocal & exit /b 1
 )
 set "ICU_BIN=%CONDA_PREFIX%\Library\bin"
 set "FOUND_ICU="
@@ -464,15 +476,17 @@ for /f "usebackq delims=" %%F in (`dir /b /a:-d "%ICU_BIN%\icuuc*.dll" 2^>nul ^|
     )
     if /i not "!MACHINE!"=="%EXPECTED_MACHINE%" (
         echo %ERROR% "%ICU_BIN%\%%F": expected %VSCMD_ARG_TGT_ARCH% [%EXPECTED_MACHINE%], observed !MACHINE!.
-        exit /b 1
+        endlocal & exit /b 1
     )
     echo %OKOK% "%ICU_BIN%\%%F": PE machine !MACHINE! matches target %VSCMD_ARG_TGT_ARCH%.
 )
+
 if not defined FOUND_ICU (
     echo %ERROR% No versioned ICU common DLL found in "%ICU_BIN%".
-    exit /b 1
+    endlocal & exit /b 1
 )
-exit /b 0
+
+endlocal & exit /b 0
 :: ============================================================================
 :: ============================================================================ CHECK_ICU_MACHINE END
 
