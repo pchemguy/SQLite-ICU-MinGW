@@ -427,7 +427,7 @@ if /i not "%MSYS_LINK_EXE%"=="%EXPECTED_LINK%" (
     exit /b 1
 )
 
-echo %WARN% Renaming offending linker "%MSYS_LINK_EXE%" to link_.exe.
+echo %WARN% Renaming offending link.exe "%MSYS_LINK_EXE%" to link_.exe.
 if exist "%~dp1link_.exe" (
     del /q "%~dp1link_.exe"
     if exist "%~dp1link_.exe" (
