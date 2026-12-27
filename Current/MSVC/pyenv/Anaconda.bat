@@ -33,7 +33,7 @@ setlocal EnableDelayedExpansion EnableExtensions
 ::  Related Scripts:
 ::      conda_far.bat   - Initializes cache and activates full environment.
 :: ============================================================================
-
+                      
 set "FINAL_EXIT_CODE=1"
 
 echo :========== ========== ========== ========== ==========:
@@ -230,6 +230,27 @@ if not "%ERRORLEVEL%"=="0" (
     echo %ERROR% Failed to import pip environment. Aborting...
     goto :CLEANUP
 )
+
+:: --------------------------------------------------------
+:: Postinstall hooks
+:: --------------------------------------------------------
+echo:
+echo %WARN% ========== Running postinstall hooks ==========
+echo:
+for %%F in ("%~dpn0_extra_*.bat") do (
+    echo %INFO% Running "%%~F"
+    call "%%~F"
+    set "EXIT_STATUS=!ERRORLEVEL!"
+    call :COLOR_SCHEME
+    if not "!EXIT_STATUS!"=="0" (
+        echo %ERROR% Aborting due to failing to apply "%%~F".
+        set "FINAL_EXIT_CODE=!EXIT_STATUS!"
+        goto :CLEANUP
+    )
+)
+echo:
+echo %OKOK% Applied postinstall hooks.
+echo:
 
 :: --------------------------------------------------------
 :: Export full environment
@@ -807,12 +828,14 @@ echo %INFO%
 
 for %%F in ("%~dp0*.req.txt") do (
     echo %INFO% Importing "%%~F"
+    echo:
     pip.exe install %VERBOSE% -r "%%~F"
     set "EXIT_STATUS=!ERRORLEVEL!"
     if not "!EXIT_STATUS!"=="0" (
         echo %ERROR% Failed to import pip environment "pip.exe install %VERBOSE% -r "%%~F"". Aborting...
         exit /b !EXIT_STATUS!
     )
+    echo:
 )
 
 if defined PIP_REQ (
@@ -823,6 +846,7 @@ if defined PIP_REQ (
         echo %ERROR% Failed to import pip environment "uv.exe pip install --system -r "%PIP_REQ%"". Aborting...
         exit /b !EXIT_STATUS!
     )
+    echo:
     echo %OKOK% Imported "%PIP_REQ%" to "%_ENV_PREFIX%".
 )
 
@@ -834,6 +858,7 @@ if defined PIP_TXT (
         echo %ERROR% Failed to import pip environment "uv.exe pip install --system -r "%PIP_TXT%"". Aborting...
         exit /b !EXIT_STATUS!
     )
+    echo:
     echo %OKOK% Imported "%PIP_TXT%" to "%_ENV_PREFIX%".
 )
 
@@ -939,9 +964,6 @@ if exist "%~dp0conda_far.bat" (
     echo %ERROR% PREREQS - Scripts: Conda wrapper script not found: "%~dp0conda_far.bat". Aborting...
     exit /b 1
 )
-echo:
-
-call :COLOR_SCHEME
 echo:
 
 :: --------------------------------------------------------

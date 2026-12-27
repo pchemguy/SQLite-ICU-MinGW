@@ -246,47 +246,38 @@ for %%F in ("%~dp0config_*.bat") do (
 echo %OKOK% Loaded extra environment settings.
 echo:
 
+:: --- Use "/batch" or "/preactivate" to activate shell environment without starting FAR MANAGER ---
+
+if defined _ARG_BATCH goto :CLEANUP
+if defined _ARG_PREACTIVATE goto :CLEANUP
+
 :: --- Execute CLI, if defined ---
 
 if defined _ARG_CLI goto :RUN_CLI
 
-:: --- Use "/batch" or "/preactivate" to activate shell environment without starting FAR MANAGER ---
-
-if defined _ARG_BATCH (
-    set "FINAL_EXIT_CODE=0"
-    goto :CLEANUP
-)
-if defined _ARG_PREACTIVATE (
-    set "FINAL_EXIT_CODE=0"
-    goto :CLEANUP
-)
-
-:: --- Start FAR MANAGER ---
-
-set "_FARMANAGER="
-for %%A in ("far.bat" "far.exe") do if not defined _FARMANAGER (
-    where.exe /q "%%~A"
-    if "!ERRORLEVEL!"=="0" (
-        set "_FARMANAGER=%%~A"
-    )
-)
-
-if not defined _FARMANAGER goto :START_CMD_SHELL
+:: --- Start FAR Manager ---
 
 echo %INFO% Launching FAR Manager: "%_FARMANAGER%" in "%CONDA_PREFIX%"
 call :CLEAR_VARS
-cmd.exe /E:ON /V:ON /C "%_FARMANAGER% ""%CONDA_PREFIX%"""
-set "FINAL_EXIT_CODE=%ERRORLEVEL%"
-set "_FARMANAGER="
-goto :CLEANUP
 
-:START_CMD_SHELL
+for %%A in ("far.bat" "far.exe") do (
+    where.exe /q "%%~A"
+    if "!ERRORLEVEL!"=="0" (
+        cmd.exe /E:ON /V:ON /C "%%~A ""%CONDA_PREFIX%"""
+        set "FINAL_EXIT_CODE=!ERRORLEVEL!"
+        goto :CLEANUP
+    )
+)
+
+:: --- Start CMD shell ---
 
 echo %WARN% FAR Manager (far.bat / far.exe) not found on PATH. Opening interactive cmd.exe session...
 call :CLEAR_VARS
 cmd.exe /E:ON /V:ON /K cd /d "%CONDA_PREFIX%"
 set "FINAL_EXIT_CODE=%ERRORLEVEL%"
 goto :CLEANUP
+
+:: --- Execute CLI ---
 
 :RUN_CLI
 
@@ -322,10 +313,6 @@ set "FINAL_EXIT_CODE=" & exit /b %FINAL_EXIT_CODE%
 
 :: ============================================================================ PARSE_ARGS BEGIN
 :: ============================================================================
-:: --- Parse arguments ---
-:: Because "shift" destroys %0, original context is preserved by calling this
-:: as a subroutine.
-
 :PARSE_ARGS
 
 echo:
@@ -432,12 +419,8 @@ exit /b 0
 :: ============================================================================
 :CLEAR_VARS
 :: --------------------------------------------------------
-:: Note:
-::     - CONDA_BAT and MAMBA_BAT are preserved for callers such as Anaconda.bat,
-::     - clear _CACHE when /preactivate is not used.
+:: Keep CONDA_BAT and MAMBA_BAT for callers, such as Anaconda.bat.
 :: --------------------------------------------------------
-
-if not defined _ARG_CACHE if not defined _ARG_PREACTIVATE set "_CACHE="
 
 set "_ARGS="
 set "_ARG_BATCH="
@@ -454,12 +437,13 @@ set "__CONDA_PREFIX="
 set "_DUMMY="
 set "_SRC="
 set "_DST="
-set "DELAYED_EXPANSION="
-set  "INFO="
-set  "OKOK="
-set  "WARN="
-set "ERROR="
+set "_EXIT_STATUS="
 set "EXIT_STATUS="
+set "DELAYED_EXPANSION="
+set "INFO="
+set "OKOK="
+set "WARN="
+set "ERROR="
 exit /b 0
 :: ============================================================================
 :: ============================================================================ CLEAR_VARS END
@@ -483,7 +467,7 @@ if exist "%~d0\Temp" (
 :: --------------------------------------------------------
 :: Determine cache directory
 :: --------------------------------------------------------
-if defined _CACHE if exist "%_CACHE%" (
+if exist "%_CACHE%" (
     goto :CACHE_DIR_SET
 )
 
@@ -544,6 +528,8 @@ if not "%ERRORLEVEL%"=="0" (
     set "_CACHE="
     exit /b 1
 )
+
+set "CACHE=%_CACHE%"
 
 :: --------------------------------------------------------
 :: CONDA_PKGS_DIRS

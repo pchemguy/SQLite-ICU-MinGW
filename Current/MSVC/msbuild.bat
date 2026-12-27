@@ -250,8 +250,12 @@ call :WHERE_CLI "tclsh.exe"    "TCLSH_EXE"   "True"
 if not defined CL_EXE goto :MS_LINKER_DONE
 if not defined LINK_EXE goto :MS_LINKER_DONE
 call :VERIFY_MS_LINKER "%CL_EXE%" "%LINK_EXE%" && goto :MS_LINKER_DONE
-call :REPAIR_MS_LINKER "%LINK_EXE%"   || (set "EXIT_STATUS=1" && goto :MS_LINKER_DONE)
-call :WHERE_CLI "link.exe" "LINK_EXE" || (set "EXIT_STATUS=1" && goto :MS_LINKER_DONE)
+call :REPAIR_MS_LINKER "%LINK_EXE%"   || (
+    set "EXIT_STATUS=1" && goto :MS_LINKER_DONE
+)
+call :WHERE_CLI "link.exe" "LINK_EXE" || (
+    set "EXIT_STATUS=1" && goto :MS_LINKER_DONE
+)
 set "LINK_EXE=%CLIPATH%"
 call :VERIFY_MS_LINKER "%CL_EXE%" "%LINK_EXE%"
 if "!ERRORLEVEL!"=="0" (
@@ -266,7 +270,6 @@ if "!ERRORLEVEL!"=="0" (
 if "%USE_ICU%"=="1" (call :CHECK_ICU_MACHINE || set "EXIT_STATUS=1")
 
 echo:
-
 if "%EXIT_STATUS%"=="0" (
     echo %OKOK% MSBuild: MS Build Tools are ready..
     echo %OKOK% MSBuild: VSINSTALLDIR points to "%VSINSTALLDIR%".
@@ -402,6 +405,7 @@ endlocal & exit /b %EXIT_STATUS%
 :: ---------------------------------------------------------------------
 
 setlocal
+
 set "MSYS_LINK_EXE=%~f1"
 
 :: conda_far has already selected the local environment. Compare the complete
