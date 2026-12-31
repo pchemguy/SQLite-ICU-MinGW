@@ -246,14 +246,14 @@ for %%F in ("%~dp0config_*.bat") do (
 echo %OKOK% Loaded extra environment settings.
 echo:
 
+:: --- Execute CLI, if defined ---
+
+if defined _ARG_CLI goto :RUN_CLI
+
 :: --- Use "/batch" or "/preactivate" to activate shell environment without starting FAR MANAGER ---
 
 if defined _ARG_BATCH goto :CLEANUP
 if defined _ARG_PREACTIVATE goto :CLEANUP
-
-:: --- Execute CLI, if defined ---
-
-if defined _ARG_CLI goto :RUN_CLI
 
 :: --- Start FAR Manager ---
 
