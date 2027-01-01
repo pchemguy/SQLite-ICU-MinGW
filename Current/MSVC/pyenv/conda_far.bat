@@ -1,5 +1,5 @@
 @echo off
-
+       
 :: ============================================================================
 ::  Purpose:
 ::    Orchestrates initialization and activation of a minimal Conda-based
@@ -40,8 +40,8 @@
 ::         cmd.exe session.
 ::
 ::  Exit Codes:
-::      0   - Success
-::      1+  - Failure during activation (refer to last console output)
+::      0  - Success
+::      1+ - Failure during activation (refer to last console output)
 ::
 ::  Notes:
 ::      - Requires Windows 10+ with ANSI color output support.
@@ -215,6 +215,14 @@ if not defined PYTHON_VERSION (
     goto :CLEANUP
 )
 
+echo:
+echo %OKOK% Conda activation succeeded (Python %PYTHON_VERSION%).
+echo:
+
+:: --- Skip extras during env setup ---
+
+if defined _ARG_PREACTIVATE goto :EXTRA_SKIP
+
 :: --- Activate JAVA ---
 
 if not defined JAVA_HOME (
@@ -223,9 +231,17 @@ if not defined JAVA_HOME (
     ) else if exist "%CONDA_PREFIX%\Library\jre\bin\server\jvm.dll" (
         set "JAVA_HOME=%CONDA_PREFIX%\Library"
     )
+    if exist "!JAVA_HOME!" (
+        echo %INFO% JAVA_HOME is set to "!JAVA_HOME!".
+    )
 )
 
-echo %OKOK% Conda activation succeeded (Python %PYTHON_VERSION%).
+:: --- Activate NodeJS ---
+
+if exist "%CONDA_PREFIX%\node_modules\.bin" (
+    set "Path=%Path%;%CONDA_PREFIX%\node_modules\.bin"
+    echo %INFO% Added %CONDA_PREFIX%\node_modules\.bin to PATH.
+)
 
 :: --- Activate Extra Environment Settings ---
 
@@ -233,7 +249,6 @@ echo:
 echo %INFO% ========== Loading Configs ==========
 echo:
 for %%F in ("%~dp0config_*.bat") do (
-    echo %INFO% Loading "%%~F"
     call "%%~F"
     set "EXIT_STATUS=!ERRORLEVEL!"
     call :COLOR_SCHEME
@@ -242,9 +257,12 @@ for %%F in ("%~dp0config_*.bat") do (
         set "FINAL_EXIT_CODE=!EXIT_STATUS!"
         goto :CLEANUP
     )
+    echo:
 )
 echo %OKOK% Loaded extra environment settings.
 echo:
+
+:EXTRA_SKIP
 
 :: --- Execute CLI, if defined ---
 

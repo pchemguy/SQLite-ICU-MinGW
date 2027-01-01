@@ -33,7 +33,7 @@ setlocal EnableDelayedExpansion EnableExtensions
 ::  Related Scripts:
 ::      conda_far.bat   - Initializes cache and activates full environment.
 :: ============================================================================
-                      
+                                           
 set "FINAL_EXIT_CODE=1"
 
 echo :========== ========== ========== ========== ==========:
@@ -238,7 +238,6 @@ echo:
 echo %WARN% ========== Running postinstall hooks ==========
 echo:
 for %%F in ("%~dpn0_extra_*.bat") do (
-    echo %INFO% Running "%%~F"
     call "%%~F"
     set "EXIT_STATUS=!ERRORLEVEL!"
     call :COLOR_SCHEME
@@ -247,6 +246,7 @@ for %%F in ("%~dpn0_extra_*.bat") do (
         set "FINAL_EXIT_CODE=!EXIT_STATUS!"
         goto :CLEANUP
     )
+    echo:
 )
 echo:
 echo %OKOK% Applied postinstall hooks.
